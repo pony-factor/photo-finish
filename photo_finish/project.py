@@ -13,6 +13,14 @@ ROLES = {"auto", "main", "side", "wide", "closeup"}
 
 
 @dataclass(frozen=True)
+class CameraGrade:
+    luma: float = 0.0
+    cb: float = 0.0
+    cr: float = 0.0
+    contrast: float = 1.0
+
+
+@dataclass(frozen=True)
 class Source:
     name: str
     path: Path
@@ -21,6 +29,7 @@ class Source:
     unavailable: tuple[tuple[float, float], ...] = ()
     label: str | None = None
     time_scale: float = 1.0
+    grade: CameraGrade | None = None
 
 
 @dataclass(frozen=True)
@@ -67,7 +76,19 @@ def _source(item: object, base: Path, index: int, *, slides: bool = False) -> So
         raise ValueError(f"{name}: time_scale must be a number between 0.995 and 1.005")
     if scale != 1 and (offset is None or slides):
         raise ValueError(f"{name}: manual time_scale requires a camera with offset_seconds")
-    return Source(name, path, role, offset, tuple(unavailable), label, scale)
+    grade = None
+    if "grade" in item:
+        if slides:
+            raise ValueError(f"{name}: grade is available for cameras only")
+        settings = item["grade"]
+        ranges = {"luma": (-24, 24), "cb": (-16, 16), "cr": (-16, 16), "contrast": (0.8, 1.2)}
+        if (not isinstance(settings, dict) or settings.keys() - ranges.keys()
+                or any(type(value) not in (int, float)
+                       or not ranges[key][0] <= value <= ranges[key][1]
+                       for key, value in settings.items())):
+            raise ValueError(f"{name}: invalid SDR camera grade; see README for supported fields and bounds")
+        grade = CameraGrade(**settings)
+    return Source(name, path, role, offset, tuple(unavailable), label, scale, grade)
 
 
 def load_project(manifest: str | Path) -> Project:

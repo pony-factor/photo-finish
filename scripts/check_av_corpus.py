@@ -53,6 +53,47 @@ def make_media(root: Path) -> tuple[Path, list[Path], Path]:
     return lav, clips[:-1], clips[-1]
 
 
+def check_manual_grade(root: Path, lav: Path, reference_audio: bytes) -> None:
+    cameras = []
+    for name, y, cb, cr in (("main", 126, 128, 128), ("side", 106, 142, 118)):
+        src = root / f"grade-{name}.mp4"
+        ffmpeg("-f", "lavfi", "-i", f"nullsrc=s=160x90:r=24:d=6,geq={y}:{cb}:{cr}",
+               "-color_range", "tv", "-color_primaries", "bt709", "-colorspace", "bt709",
+               "-color_trc", "bt709", "-c:v", "libx264", "-threads", "1",
+               "-bsf:v", "h264_metadata=video_full_range_flag=0:colour_primaries=1:transfer_characteristics=1:matrix_coefficients=1", str(src))
+        cameras.append(dict(name=name, path=str(src), role=name, offset_seconds=0))
+    hashes = [hashlib.sha256(Path(c["path"]).read_bytes()).digest() for c in cameras]
+    manifest = root / "grade.json"
+    data = {"audio": str(lav), "cameras": cameras}
+    manifest.write_text(json.dumps(data))
+    plan_path = root / "grade-plan.json"
+    photo_finish("plan", str(manifest), "-o", str(plan_path))
+    plan = json.loads(plan_path.read_text())
+    plan["shots"] = [dict(start=0, end=3, source="main", kind="main"),
+                     dict(start=3, end=6, source="side", kind="side")]
+    plan_path.write_text(json.dumps(plan))
+
+    def jump(label):
+        out = root / f"grade-output-{label}.mp4"
+        photo_finish("render", str(manifest), "--from-plan", str(plan_path), "-o", str(out),
+                     "--width", "160", "--height", "90", "--fps", "24", "--no-clean-audio")
+        if audio_pcm(out) != reference_audio:
+            raise RuntimeError("SDR grading changed microphone samples")
+        left, right = [ffmpeg("-ss", timestamp, "-i", str(out), "-frames:v", "1",
+                              "-vf", "crop=2:2:80:44", "-pix_fmt", "yuv420p",
+                              "-f", "rawvideo", "-") for timestamp in ("2.95", "3.05")]
+        return sum(abs(a - b) for a, b in zip(left, right, strict=True))
+
+    before = jump("before")
+    cameras[1]["grade"] = dict(luma=20, cb=-14, cr=10)
+    manifest.write_text(json.dumps(data))
+    after = jump("after")
+    if before < 70 or after > before / 4:
+        raise RuntimeError(f"Expected the SDR cut mismatch to shrink: {before=} {after=}")
+    if hashes != [hashlib.sha256(Path(c["path"]).read_bytes()).digest() for c in cameras]:
+        raise RuntimeError("SDR grading changed either source recording")
+
+
 def run_corpus(root: Path) -> dict:
     lav, clips, slide = make_media(root)
     source_paths = [lav, *clips, slide]
@@ -117,7 +158,8 @@ def run_corpus(root: Path) -> dict:
 
     if source_hashes != [hashlib.sha256(path.read_bytes()).digest() for path in source_paths]:
         raise RuntimeError("Input files changed")
-    return {"fixture": "synthetic", "identical_decoded_lavalier": True,
+    check_manual_grade(root, lav, reference_audio)
+    return {"fixture": "synthetic", "verified_manual_sdr_grade": True, "identical_decoded_lavalier": True,
             "verified_unmodified_sources": True, "scenarios": scenarios}
 
 
