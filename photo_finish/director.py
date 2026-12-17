@@ -2,11 +2,12 @@
 from __future__ import annotations
 
 from bisect import bisect_right
+from contextlib import AbstractContextManager
 from dataclasses import asdict, dataclass, field
 import json
 import math
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Protocol
 
 from .analysis import AudioMoment, VisualMoment, VisualSampler, analyze_voice, choose_main
 from .project import ROLES, Project, Source, stream_duration
@@ -210,13 +211,21 @@ def side_crop(start_view: VisualMoment | None, end_view: VisualMoment | None,
     return left, right
 
 
+class CameraVision(Protocol):
+    """Local, read-only visual observations on input/source time."""
+    def snapshot(self, path: Path, second: float) -> VisualMoment | None: ...
+    def slide_changed(self, slide: Source, current: float, previous: float) -> bool: ...
+
+
 def make_plan(project: Project, offsets: dict[str, float], *,
               time_scales: dict[str, float] | None = None,
               step: float = 2.0, min_shot: float = 4.0, side_max: float = 12.0,
               on_progress: Callable[[str], None] | None = None,
               on_roles: Callable[[dict[str, dict]], None] | None = None,
               on_prosody: Callable[[list[AudioMoment]], None] | None = None,
-              on_motion: Callable[[list[dict]], None] | None = None) -> EditPlan:
+              on_motion: Callable[[list[dict]], None] | None = None,
+              on_cuts: Callable[[list[dict]], None] | None = None,
+              vision_factory: Callable[[], AbstractContextManager[CameraVision]] | None = None) -> EditPlan:
     """Use the main angle for emphasis/movement and side angles for steady delivery.
 
     Preserve every millisecond of the separate microphone recording. Visual-only
@@ -232,7 +241,7 @@ def make_plan(project: Project, offsets: dict[str, float], *,
     moments = analyze_voice(decode_audio(project.audio), step=step)
     if on_prosody:
         on_prosody(moments)
-    with VisualSampler() as sampler:
+    with (vision_factory or VisualSampler)() as sampler:
         if on_progress:
             on_progress("Classifying cameras from their opening frames")
         initial: dict[str, list[VisualMoment]] = {}
@@ -262,6 +271,7 @@ def make_plan(project: Project, offsets: dict[str, float], *,
         slide_until = -1.0
         last_seen: dict[str, float] = {}
         motion_trace: list[dict] = []
+        cut_trace: list[dict] = []
         reason = "opening_main"
         future_main: dict[int, VisualMoment | None] = {}
 
@@ -384,9 +394,23 @@ def make_plan(project: Project, offsets: dict[str, float], *,
                 append(t)
                 last_seen[active] = t
                 start, active, reason = t, main_choice, "coverage_fallback"
+            if on_cuts and start == t:
+                chosen = views.get(active)
+                cut_trace.append({
+                    "time": t, "source": active, "reason": reason,
+                    "available_cameras": [cam.name for cam in available],
+                    "audio_emphasis": moment.emphasis,
+                    "voice_periodicity": moment.confidence,
+                    "main_motion": motion if signal else None,
+                    "main_motion_confidence": confidence if signal else None,
+                    "chosen_visual_quality": chosen.quality if chosen else None,
+                    "upcoming_emphasis_at": upcoming,
+                })
 
         append(end)
     if on_motion:
         on_motion(motion_trace)
+    if on_cuts:
+        on_cuts(cut_trace)
     validate_shots(shots, end)
     return EditPlan(end, str(project.audio), main, time_offsets, roles, shots, scales)

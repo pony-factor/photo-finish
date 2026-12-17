@@ -1,8 +1,9 @@
 import unittest
+from unittest.mock import patch
 import numpy as np
 from pathlib import Path
 
-from photo_finish.analysis import analyze_voice, choose_main, VisualMoment
+from photo_finish.analysis import analyze_voice, choose_main, NoCameraVision, VisualMoment
 from photo_finish.project import Source
 
 
@@ -42,6 +43,16 @@ class AnalysisTests(unittest.TestCase):
         self.assertFalse(moments[0].steady)
         self.assertLess(moments[0].voiced_fraction, .05)
         np.testing.assert_array_equal(samples, baseline)
+
+    def test_off_skips_camera_models_and_keeps_local_slide_checks(self):
+        from photo_finish.project import Source
+        off = NoCameraVision()
+        with patch("photo_finish.analysis.cv2.CascadeClassifier", side_effect=AssertionError), \
+             patch.object(off, "frame", side_effect=[
+                 np.zeros((10, 10, 3), dtype=np.uint8), np.full((10, 10, 3), 255, dtype=np.uint8)]):
+            with off as backend:
+                self.assertIsNone(backend.snapshot(Path("video.mp4"), 1.))
+                self.assertTrue(backend.slide_changed(Source("slides", Path("slides.mp4")), 2., 1.))
 
     def test_main_override(self):
         cameras = (Source("side", Path("a")), Source("front", Path("b"), "main"))
