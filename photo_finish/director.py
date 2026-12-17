@@ -3,11 +3,12 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass
 import json
+import math
 from pathlib import Path
 from typing import Callable
 
 from .analysis import AudioMoment, VisualMoment, VisualSampler, analyze_voice, choose_main
-from .project import Project, Source, duration
+from .project import ROLES, Project, Source, stream_duration
 from .sync import decode_audio
 
 
@@ -33,14 +34,61 @@ class EditPlan:
     def load(cls, filename: str | Path) -> "EditPlan":
         """Load a user-editable cut plan for re-rendering."""
         data = json.loads(Path(filename).read_text(encoding="utf-8"))
-        shots = [Shot(**item) for item in data["shots"]]
-        plan = cls(float(data["duration"]), str(data["audio"]),
-                   str(data["main_camera"]),
-                   {str(k): float(v) for k, v in data["offsets"].items()},
-                   {str(k): str(v) for k, v in data["roles"].items()},
-                   shots)
-        validate_shots(shots, plan.duration)
+        fields = {"duration", "audio", "main_camera", "offsets", "roles", "shots"}
+        if not isinstance(data, dict) or set(data) != fields:
+            raise ValueError("Edit plan is missing required fields or uses an unknown schema")
+        if not isinstance(data["shots"], list):
+            raise ValueError("Edit plan shots must be an array")
+        try:
+            shots = [Shot(**item) for item in data["shots"]]
+        except TypeError as exc:
+            raise ValueError("Each edit plan shot must use the documented fields") from exc
+        plan = cls(data["duration"], data["audio"], data["main_camera"],
+                   data["offsets"], data["roles"], shots)
+        plan.validate_structure()
         return plan
+
+    def validate_structure(self) -> None:
+        validate_shots(self.shots, self.duration)
+        for value in (self.audio, self.main_camera):
+            if not isinstance(value, str) or not value.strip() or "\x00" in value:
+                raise ValueError("Invalid microphone path or main camera in edit plan")
+        if (not isinstance(self.roles, dict)
+                or self.main_camera not in self.roles
+                or any(not isinstance(name, str) or not name.strip()
+                       or not isinstance(role, str) or role not in ROLES - {"auto"}
+                       for name, role in self.roles.items())):
+            raise ValueError("Invalid camera roles in edit plan")
+        if (not isinstance(self.offsets, dict) or not self.roles.keys() <= self.offsets.keys()
+                or any(not isinstance(name, str) or not name.strip() or not _finite(offset)
+                       for name, offset in self.offsets.items())):
+            raise ValueError("Edit plan requires finite numeric offsets for all sources")
+        for shot in self.shots:
+            if shot.source not in self.offsets or (
+                    shot.kind == "slides" and shot.source in self.roles) or (
+                    shot.kind != "slides" and self.roles.get(shot.source) != shot.kind):
+                raise ValueError(f"Invalid shot source or role: {shot.source}")
+
+    def validate_project(self, project: Project) -> None:
+        """Reject edited timelines before any encoding subprocess can start."""
+        self.validate_structure()
+        names = {cam.name for cam in project.cameras}
+        sources = {cam.name: cam for cam in project.cameras}
+        if project.slides:
+            sources[project.slides.name] = project.slides
+        if len(sources) != len(project.cameras) + bool(project.slides):
+            raise ValueError("Project source names must be unique")
+        if names != self.roles.keys() or sources.keys() != self.offsets.keys():
+            raise ValueError("Edit plan sources do not match this project")
+        if Path(self.audio).resolve() != project.audio.resolve():
+            raise ValueError("Edit plan audio does not match this project's microphone")
+        end = stream_duration(project.audio, "audio")
+        if not _same_time(end, self.duration):
+            raise ValueError("Edit plan duration must preserve the complete microphone recording")
+        lengths = {name: stream_duration(source.path, "video") for name, source in sources.items()}
+        for shot in self.shots:
+            if not _source_available(sources[shot.source], self.offsets, lengths, shot.start, shot.end):
+                raise ValueError(f"{shot.source}: video does not cover {shot.start:g}–{shot.end:g}s")
 
     def save(self, filename: str | Path) -> None:
         payload = {
@@ -78,18 +126,36 @@ def camera_roles(project: Project, main: str,
 def _source_available(source: Source, offsets: dict[str, float],
                       lengths: dict[str, float], start: float, end: float) -> bool:
     offset = offsets[source.name]
-    return start >= offset - .0001 and end <= offset + lengths[source.name] + .0001
+    tail = offset + lengths[source.name]
+    return (start >= offset or _same_time(start, offset)) and (end <= tail or _same_time(end, tail))
+
+
+def _finite(value: object) -> bool:
+    return type(value) in (int, float) and -math.inf < value < math.inf
+
+
+def _same_time(left: float, right: float) -> bool:
+    # A microsecond accommodates media metadata precision, not omitted frames.
+    return math.isclose(left, right, rel_tol=0, abs_tol=0.000001)
 
 
 def validate_shots(shots: list[Shot], end: float) -> None:
     """Guard against missing, overlapping or deleted content."""
-    if not shots or abs(shots[0].start) > .01 or abs(shots[-1].end - end) > .01:
+    if not _finite(end) or end <= 0:
+        raise ValueError("Invalid microphone duration")
+    for shot in shots:
+        if (not _finite(shot.start) or not _finite(shot.end) or shot.start < 0
+                or shot.end <= shot.start):
+            raise ValueError("Edit contains an invalid or nonpositive shot")
+        if (not isinstance(shot.source, str) or not shot.source.strip()
+                or not isinstance(shot.kind, str) or shot.kind not in ROLES - {"auto"} | {"slides"}
+                or type(shot.gentle_pan) is not bool):
+            raise ValueError("Edit contains an invalid shot source, role or pan")
+    if not shots or shots[0].start != 0 or not _same_time(shots[-1].end, end):
         raise ValueError("Edit would omit part of the microphone recording")
     for first, second in zip(shots, shots[1:]):
-        if abs(first.end - second.start) > .01:
+        if not _same_time(first.end, second.start):
             raise ValueError("Edit has a gap or overlap")
-    if any(s.end <= s.start for s in shots):
-        raise ValueError("Edit contains a nonpositive shot")
 
 
 def make_plan(project: Project, offsets: dict[str, float], *,
@@ -102,10 +168,10 @@ def make_plan(project: Project, offsets: dict[str, float], *,
     """
     if step <= 0 or min_shot <= 0 or side_max < min_shot:
         raise ValueError("Invalid cut timing parameters")
-    end = duration(project.audio)
-    lengths = {camera.name: duration(camera.path) for camera in project.cameras}
+    end = stream_duration(project.audio, "audio")
+    lengths = {camera.name: stream_duration(camera.path, "video") for camera in project.cameras}
     if project.slides:
-        lengths[project.slides.name] = duration(project.slides.path)
+        lengths[project.slides.name] = stream_duration(project.slides.path, "video")
     moments = analyze_voice(decode_audio(project.audio), step=step)
     with VisualSampler() as sampler:
         if on_progress:
@@ -134,7 +200,7 @@ def make_plan(project: Project, offsets: dict[str, float], *,
         def append(until: float) -> None:
             if active is not None and until > start:
                 kind = "slides" if project.slides and active == project.slides.name else roles[active]
-                shots.append(Shot(round(start, 3), round(until, 3), active,
+                shots.append(Shot(start, until, active,
                                   kind, kind in {"side", "closeup"}))
 
         if on_progress:

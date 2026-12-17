@@ -20,7 +20,7 @@ def decode_audio(path: Path, *, seconds: float | None = None, rate: int = SAMPLE
            "-i", str(path)]
     if seconds is not None:
         cmd += ["-t", str(seconds)]
-    cmd += ["-vn", "-ac", "1", "-ar", str(rate), "-f", "f32le", "pipe:1"]
+    cmd += ["-map", "0:a:0", "-vn", "-ac", "1", "-ar", str(rate), "-f", "f32le", "pipe:1"]
     try:
         result = subprocess.run(cmd, capture_output=True, check=True)
     except FileNotFoundError as exc:

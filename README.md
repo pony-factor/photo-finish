@@ -128,3 +128,9 @@ python -m pytest -q
 
 Dependencies: NumPy, OpenCV (bundled Haar detector), and the system FFmpeg
 executables. No hosted API or transcription service.
+
+### Editing a saved plan
+
+Keep the plan's microphone path and duration unchanged. Shots must cover the microphone timeline in order from zero through its last sample, with no gaps or overlaps. Use seconds for visual cuts and source offsets. A positive offset means that source starts after the microphone; a negative offset means it started earlier. Each shot must fit inside the selected camera or slide video stream.
+
+`photo-finish render PROJECT --from-plan EDIT.json -o OUTPUT.mp4 --no-clean-audio` disables microphone effects while still encoding the entire microphone stream to AAC. Changing a visual cut does not change which microphone samples are included. Output is published only after both streams pass their duration checks.

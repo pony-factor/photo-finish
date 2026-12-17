@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import json
+import math
 from pathlib import Path
 import subprocess
 
@@ -42,6 +43,8 @@ def _source(item: object, base: Path, index: int, *, slides: bool = False) -> So
         if isinstance(offset, bool) or not isinstance(offset, (int, float)):
             raise ValueError("offset_seconds must be a number or null")
         offset = float(offset)
+        if not math.isfinite(offset):
+            raise ValueError("offset_seconds must be finite")
     return Source(name, path, role, offset)
 
 
@@ -89,6 +92,34 @@ def duration(path: Path) -> float:
     if value is None:
         raise ValueError(f"Could not determine recording duration: {path}")
     return float(value)
+
+
+def stream_duration(path: Path, kind: str) -> float:
+    """Inspect the same first stream that the renderer maps."""
+    info = probe(path)
+    stream = next((s for s in info.get("streams", []) if s.get("codec_type") == kind), None)
+    if stream is None or (kind == "video" and stream.get("disposition", {}).get("attached_pic")):
+        raise ValueError(f"{path}: no usable {kind} stream")
+    value = stream.get("duration")
+    ticks, scale = stream.get("duration_ts"), stream.get("time_base")
+    try:
+        if ticks is not None and scale:
+            from fractions import Fraction
+            result = float(int(ticks) * Fraction(scale))
+        else:
+            if value in (None, "N/A"):
+                value = stream.get("tags", {}).get("DURATION")
+                if value and ":" in value:
+                    hours, minutes, seconds = value.split(":")
+                    value = int(hours) * 3600 + int(minutes) * 60 + float(seconds)
+                elif len(info.get("streams", [])) == 1:
+                    value = info.get("format", {}).get("duration")
+            result = float(value)
+    except (ValueError, TypeError, OverflowError, ZeroDivisionError) as exc:
+        raise ValueError(f"{path}: unknown {kind} stream duration") from exc
+    if not math.isfinite(result) or result <= 0:
+        raise ValueError(f"{path}: invalid {kind} stream duration")
+    return result
 
 
 def has_audio(path: Path) -> bool:

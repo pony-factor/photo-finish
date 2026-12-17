@@ -1,12 +1,13 @@
 """FFmpeg assembly keeps the lavalier soundtrack continuous across all video cuts."""
 from __future__ import annotations
 
+import math
 from pathlib import Path
 import subprocess
 import tempfile
 
-from .director import EditPlan, Shot, validate_shots
-from .project import Project, Source, duration
+from .director import EditPlan, Shot
+from .project import Project, Source, stream_duration
 
 
 def video_filter(shot: Shot, *, width: int, height: int, fps: int) -> str:
@@ -47,7 +48,13 @@ def render(project: Project, plan: EditPlan, output: str | Path, *,
     """
     if min(width, height, fps) <= 0 or width % 2 or height % 2:
         raise ValueError("Dimensions must be positive even numbers; fps positive")
-    validate_shots(plan.shots, plan.duration)
+    plan.validate_project(project)
+    # Quantize cut boundaries cumulatively so rounding does not accumulate.
+    boundaries = [0, *(round(shot.end * fps) for shot in plan.shots[:-1]),
+                  math.ceil(plan.duration * fps - 1e-8)]
+    frames = [end - start for start, end in zip(boundaries, boundaries[1:])]
+    if any(count <= 0 for count in frames):
+        raise ValueError("A shot is shorter than one output frame; move the cut or raise the frame rate")
     dest = Path(output).expanduser().resolve()
     originals = {project.audio.resolve(), *(c.path.resolve() for c in project.cameras)}
     if project.slides:
@@ -60,7 +67,7 @@ def render(project: Project, plan: EditPlan, output: str | Path, *,
     sources: dict[str, Source] = {c.name: c for c in project.cameras}
     if project.slides:
         sources[project.slides.name] = project.slides
-    with tempfile.TemporaryDirectory(prefix="photo-finish-") as work:
+    with tempfile.TemporaryDirectory(prefix=".photo-finish-", dir=dest.parent) as work:
         scratch = Path(work)
         segment_names: list[Path] = []
         for index, shot in enumerate(plan.shots):
@@ -72,22 +79,26 @@ def render(project: Project, plan: EditPlan, output: str | Path, *,
             command = [
                 "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
                 "-ss", str(max(0.0, local_time)), "-i", str(source.path),
-                "-t", str(shot.end - shot.start), "-an",
-                "-vf", video_filter(shot, width=width, height=height, fps=fps),
+                "-an", "-map", "0:v:0", "-frames:v", str(frames[index]),
+                "-vf", video_filter(shot, width=width, height=height, fps=fps)
+                + f",tpad=stop_mode=clone:stop_duration={2 / fps}",
                 "-c:v", "libx264", "-preset", "medium", "-crf", "20",
                 "-pix_fmt", "yuv420p", "-r", str(fps), str(segment),
             ]
             _run(command)
+            segment_duration = stream_duration(segment, "video")
+            if abs(segment_duration - frames[index] / fps) > 0.5 / fps:
+                raise RuntimeError(f"{shot.source}: could not render every frame of shot {index + 1}")
             segment_names.append(segment)
         concat_list = scratch / "segments.txt"
         # Paths are generated inside our temporary directory; no untrusted inputs.
         concat_list.write_text(
-            "".join(f"file '{segment.as_posix()}'\n" for segment in segment_names),
+            "".join(f"file '{segment.name}'\n" for segment in segment_names),
             encoding="utf-8"
         )
         joined = scratch / "video.mp4"
         _run(["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
-              "-f", "concat", "-safe", "0", "-i", str(concat_list),
+              "-f", "concat", "-safe", "1", "-i", str(concat_list),
               "-c", "copy", "-an", str(joined)])
         final = ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error",
                  "-n", "-i", str(joined), "-i", str(project.audio),
@@ -95,12 +106,16 @@ def render(project: Project, plan: EditPlan, output: str | Path, *,
                  "-c:a", "aac", "-b:a", "192k"]
         if clean_audio:
             final += ["-af", "highpass=f=80,afftdn=nf=-25,loudnorm=I=-16:TP=-1.5:LRA=11"]
-        final += ["-t", str(plan.duration), "-movflags", "+faststart", str(dest)]
+        # Map the entire microphone stream. Never use -shortest or a cut-derived -t.
+        candidate = scratch / "finished.mp4"
+        final += ["-movflags", "+faststart", str(candidate)]
         _run(final)
-    rendered_length = duration(dest)
-    if abs(rendered_length - plan.duration) > .25:
-        raise RuntimeError(
-            f"Rendered media duration {rendered_length:.2f}s differs from "
-            f"original microphone audio {plan.duration:.2f}s"
-        )
+        audio_length = stream_duration(candidate, "audio")
+        video_length = stream_duration(candidate, "video")
+        if abs(audio_length - plan.duration) > 0.025 or abs(video_length - plan.duration) > 1 / fps + 1e-6:
+            raise RuntimeError(
+                f"Rendered audio ({audio_length:.3f}s) or video ({video_length:.3f}s) "
+                f"does not cover the complete microphone timeline ({plan.duration:.3f}s)"
+            )
+        dest.hardlink_to(candidate)
     return dest
