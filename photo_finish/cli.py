@@ -9,6 +9,7 @@ import sys
 
 from .analysis import NoCameraVision
 from .director import EditPlan, make_plan
+from .mastering import AUDIO_PROFILES
 from .preflight import inspect_project
 from .project import load_project
 from .render import render
@@ -49,7 +50,10 @@ def main(argv: list[str] | None = None) -> int:
     render_cmd.add_argument("--width", type=int, default=1920)
     render_cmd.add_argument("--height", type=int, default=1080)
     render_cmd.add_argument("--fps", type=int, default=30)
-    render_cmd.add_argument("--no-clean-audio", action="store_true")
+    audio_mode = render_cmd.add_mutually_exclusive_group()
+    audio_mode.add_argument("--no-clean-audio", action="store_true", help="Disable all microphone effects")
+    audio_mode.add_argument("--audio-profile", choices=AUDIO_PROFILES, help="Choose microphone cleanup strength")
+    render_cmd.add_argument("--audio-report", action="store_true", help="Measure input and final AAC loudness to stderr")
 
     render_cmd.add_argument("--vision", choices=("opencv", "off"), default="opencv",
                             help="Camera analysis for automatic plans; not used with --from-plan")
@@ -131,7 +135,9 @@ def main(argv: list[str] | None = None) -> int:
             plan.save(edit_file)
             print(f"Editable timeline: {edit_file}", file=sys.stderr)
         video = render(project, plan, dest, width=args.width, height=args.height,
-                       fps=args.fps, clean_audio=not args.no_clean_audio)
+                       fps=args.fps, clean_audio=not args.no_clean_audio, audio_profile=args.audio_profile,
+                       on_audio_report=(lambda report: print(json.dumps({"audio_report": report}), file=sys.stderr))
+                       if args.audio_report else None)
         print(f"Video: {video}")
         return 0
     except (ValueError, OSError, RuntimeError, KeyError) as exc:

@@ -234,3 +234,9 @@ For PowerPoint, export a PDF first. Static imports cannot reproduce builds, anim
 For an automatically generated plan, use `--slide-layout full` (default), `pip` for a presenter inset, `split` for slide and camera panels, or `off` for speaker-only. These options do not change the microphone. When no single camera covers an entire slide shot, the automatic plan falls back to a full slide for that shot.
 
 When editing a saved plan, add `"slide_layout": "pip"` or `"slide_layout": "split"` and `"presenter_source": "front"` to a slide shot, substituting a camera that covers that shot. To show the slide alone, omit both fields. Side-by-side keeps the entire slide visible; choose it if an inset would cover slide content.
+
+### Compare microphone cleanup
+
+Render the same saved plan with `--audio-profile gentle`, `standard` (default), or `off` (equivalent to `--no-clean-audio`). The gentle setting uses less noise reduction and a lower high-pass cutoff. Both processed profiles aim for −16 LUFS and −1.5 dBTP before AAC encoding. Those are targets, not guarantees for every clip. Off still encodes AAC without applying cleanup.
+
+Add `--audio-report` to measure the source and final encoded audio and print their integrated LUFS and true peak as JSON to stderr. An unmeasurable value, such as the integrated loudness of silence, is reported as `null`. The report flags a source peak at or above 0 dBTP for listening review; it cannot determine or repair pre-existing clipped samples. All modes keep the complete recording, and none change the camera edit.
