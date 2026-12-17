@@ -5,8 +5,10 @@ import math
 from pathlib import Path
 import subprocess
 import tempfile
+from typing import Callable
 
 from .director import EditPlan, Shot
+from .mastering import AUDIO_PROFILES, measure_audio
 from .preflight import video_seek_origin
 from .project import Project, Source, stream_duration
 
@@ -77,7 +79,8 @@ def _run(command: list[str]) -> None:
 
 def render(project: Project, plan: EditPlan, output: str | Path, *,
            width: int = 1920, height: int = 1080, fps: int = 30,
-           clean_audio: bool = True) -> Path:
+           clean_audio: bool = True, audio_profile: str | None = None,
+           on_audio_report: Callable[[dict], None] | None = None) -> Path:
     """Encode selected camera segments, then lay original master audio over once.
 
     Re-encoding video is necessary for cuts and camera pans; lav audio is *never*
@@ -86,6 +89,9 @@ def render(project: Project, plan: EditPlan, output: str | Path, *,
     """
     if min(width, height, fps) <= 0 or width % 2 or height % 2:
         raise ValueError("Dimensions must be positive even numbers; fps positive")
+    profile = audio_profile if audio_profile is not None else ("standard" if clean_audio else "off")
+    if profile not in AUDIO_PROFILES:
+        raise ValueError("Unknown microphone cleanup profile")
     plan.validate_project(project)
     # Quantize cut boundaries cumulatively so rounding does not accumulate.
     boundaries = [0, *(round(shot.end * fps) for shot in plan.shots[:-1]),
@@ -154,8 +160,9 @@ def render(project: Project, plan: EditPlan, output: str | Path, *,
                  "-n", "-i", str(joined), "-i", str(project.audio),
                  "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy",
                  "-c:a", "aac", "-b:a", "192k"]
-        if clean_audio:
-            final += ["-af", "highpass=f=80,afftdn=nf=-25,loudnorm=I=-16:TP=-1.5:LRA=11"]
+        filters = AUDIO_PROFILES[profile]
+        if filters:
+            final += ["-af", filters]
         # Map the entire microphone stream. Never use -shortest or a cut-derived -t.
         candidate = scratch / "finished.mp4"
         final += ["-movflags", "+faststart", str(candidate)]
@@ -167,5 +174,15 @@ def render(project: Project, plan: EditPlan, output: str | Path, *,
                 f"Rendered audio ({audio_length:.3f}s) or video ({video_length:.3f}s) "
                 f"does not cover the complete microphone timeline ({plan.duration:.3f}s)"
             )
+        report = None
+        if on_audio_report:
+            source = measure_audio(project.audio)
+            peak = source["true_peak_dbtp"]
+            report = {"profile": profile, "source": source, "output": measure_audio(candidate),
+                      "warning": ("Source true peak is at or above 0 dBTP; listen for clipping. "
+                                  "Cleanup cannot recover already clipped samples.")
+                      if peak is not None and peak >= 0 else None}
         dest.hardlink_to(candidate)
+        if report is not None and on_audio_report is not None:
+            on_audio_report(report)
     return dest
