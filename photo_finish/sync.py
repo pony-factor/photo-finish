@@ -8,6 +8,7 @@ from pathlib import Path
 import subprocess
 import numpy as np
 
+from .preflight import scratch_to_video_offset
 from .project import Project, has_audio
 
 
@@ -94,5 +95,5 @@ def synchronize(project: Project, *, max_lag_seconds: float = 60) -> dict[str, f
             offset, _quality = estimate_offset(
                 master, envelope, max_lag_seconds=max_lag_seconds
             )
-            offsets[camera.name] = offset
+            offsets[camera.name] = offset + scratch_to_video_offset(camera.path)
     return {name: float(offset) for name, offset in offsets.items()}
