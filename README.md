@@ -25,8 +25,8 @@ diarization, filler-word cuts, silence deletion, or forced shortening. The entir
 lavalier recording must remain continuous across every video cut.
 
 The present `main` implementation (v0.1 prototype) provides a Python/FFmpeg
-CLI and **heuristic** editing, not a fully trained cinematic AI director or a
-graphical editor. See the [detailed, issue-linked roadmap](docs/ROADMAP.md) for
+CLI, a desktop import/analyze/export workflow, and **heuristic** editing, not a
+fully trained cinematic AI director or a graphical timeline editor. See the [detailed, issue-linked roadmap](docs/ROADMAP.md) for
 what is implemented, what is missing, design constraints, tests and release gates.
 
 | Planned stage | What it delivers | Tracked issues |
@@ -49,6 +49,26 @@ Requires Python 3.10+, FFmpeg and ffprobe available on your PATH.
 ```sh
 python -m pip install -e .
 ```
+
+## Desktop studio
+
+After installing the project, run `photo-finish-studio` (or
+`python -m photo_finish.studio`). It requires a graphical session and a Python
+installation with Tk support (for example the `python3-tk` package on some
+Linux distributions). The same local FFmpeg tools as the CLI are required.
+
+Choose a separate lavalier track, multi-select one or more camera recordings,
+and optionally add a recorded slides video. Select a camera to designate its
+role or enter an explicit clock offset when scratch audio cannot be synced.
+Analyze the recordings, review the sync output and proposed shots, and export
+to a **new** MP4. The export keeps the full microphone track with cleanup
+disabled (the MP4 still encodes it as AAC). Analysis and rendering run locally
+without blocking the window. Originals are not edited.
+
+This first desktop slice does not implement drag-and-drop, playback previews,
+timeline editing, resuming/cancelling a job, or a signed standalone installer.
+The source list and cut plan are session-only; the CLI remains available for
+durable manifests, saved/editable plans, and advanced controls.
 
 ## Manifest example
 
