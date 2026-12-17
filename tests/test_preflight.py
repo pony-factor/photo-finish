@@ -6,6 +6,9 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+import wave
+
+import numpy as np
 
 from photo_finish.cli import main
 from photo_finish.director import EditPlan, Shot, make_plan
@@ -130,3 +133,30 @@ class PreflightTests(unittest.TestCase):
             self.assertEqual(len(pixel), 3)
             self.assertGreater(pixel[2], 200)
             self.assertLess(pixel[0], 30)
+
+
+    def test_cli_automatic_alignment_resamples_scratch_only_for_measurement(self):
+        with tempfile.TemporaryDirectory() as root:
+            d = Path(root)
+            sample_rate = 16000
+            times = np.arange(sample_rate * 13) / sample_rate
+            amplitudes = np.random.default_rng(8).uniform(0.03, 0.5, 200)
+            energy = np.interp(times, np.arange(200) * .09, amplitudes)
+            with wave.open(str(d / "lav.wav"), "wb") as lav:
+                lav.setparams((1, 2, sample_rate, 0, "NONE", "not compressed"))
+                lav.writeframes((32767 * energy * np.sin(2 * np.pi * 309 * times)).astype("<i2").tobytes())
+            subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i",
+                            "color=blue:size=100x100:rate=10:duration=15", "-i", str(d / "lav.wav"),
+                            "-c:v", "libx264", "-ar", "44100", "-c:a", "aac", str(d / "cam.mp4")], check=True)
+            project = d / "project.json"
+            project.write_text(json.dumps({"audio": "lav.wav", "cameras": [{"name": "auto", "path": "cam.mp4"}]}))
+            edit = d / "edit.json"
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as logs:
+                result = main(["plan", str(project), "-o", str(edit)])
+            self.assertEqual(result, 0, logs.getvalue())
+            self.assertIn("signal confidence", logs.getvalue())
+            self.assertIn("using offset only", logs.getvalue())
+            plan = EditPlan.load(edit)
+            self.assertAlmostEqual(plan.offsets["auto"], 0)
+            self.assertEqual(plan.time_scales, {"auto": 1.0})
+            self.assertEqual(plan.shots[-1].end, 13)

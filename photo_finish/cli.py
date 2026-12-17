@@ -10,7 +10,7 @@ from .director import EditPlan, make_plan
 from .preflight import inspect_project
 from .project import load_project
 from .render import render
-from .sync import synchronize
+from .sync import synchronize_maps
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -62,9 +62,18 @@ def main(argv: list[str] | None = None) -> int:
             if Path(plan.audio).resolve() != project.audio.resolve():
                 raise ValueError("Edit plan audio does not match this project's microphone")
         else:
-            offsets = synchronize(project, max_lag_seconds=args.max_sync_lag)
-            print("Synced camera offsets:", offsets, file=sys.stderr)
-            plan = make_plan(project, offsets, on_progress=lambda s: print(s, file=sys.stderr))
+            alignment = synchronize_maps(project, max_lag_seconds=args.max_sync_lag)
+            offsets = {name: value.offset for name, value in alignment.items()}
+            for name, clock in alignment.items():
+                method = ("manual" if clock.confidence is None else
+                          f"signal confidence {clock.confidence:.2f}, {clock.windows} windows")
+                print(f"{name}: offset {clock.offset:+.3f}s, drift {clock.drift_ms_per_hour:+.0f} ms/hour ({method})",
+                      file=sys.stderr)
+                if clock.warning:
+                    print(f"{name}: {clock.warning}", file=sys.stderr)
+            plan = make_plan(project, offsets,
+                             time_scales={name: value.scale for name, value in alignment.items()},
+                             on_progress=lambda s: print(s, file=sys.stderr))
         if args.action == "plan":
             plan.save(args.output)
             print(f"Plan: {args.output} ({len(plan.shots)} shots)")

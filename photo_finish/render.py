@@ -74,7 +74,8 @@ def render(project: Project, plan: EditPlan, output: str | Path, *,
         segment_names: list[Path] = []
         for index, shot in enumerate(plan.shots):
             source = sources[shot.source]
-            local_time = shot.start - plan.offsets[shot.source]
+            scale = plan.time_scales.get(shot.source, 1.0)
+            local_time = (shot.start - plan.offsets[shot.source]) / scale
             if local_time < -0.005:
                 raise ValueError(f"Negative source time for {shot.source}")
             segment = scratch / f"segment-{index:05d}.mp4"
@@ -82,7 +83,8 @@ def render(project: Project, plan: EditPlan, output: str | Path, *,
                 "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
                 "-ss", str(max(0.0, local_time) + seek_origins[shot.source]), "-i", str(source.path),
                 "-an", "-map", "0:v:0", "-frames:v", str(frames[index]),
-                "-vf", video_filter(shot, width=width, height=height, fps=fps)
+                "-vf", f"setpts=(PTS-STARTPTS)*{scale:.12f},"
+                + video_filter(shot, width=width, height=height, fps=fps)
                 + f",tpad=stop_mode=clone:stop_duration={2 / fps}",
                 "-c:v", "libx264", "-preset", "medium", "-crf", "20",
                 "-pix_fmt", "yuv420p", "-r", str(fps), str(segment),

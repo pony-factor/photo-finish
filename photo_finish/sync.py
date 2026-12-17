@@ -8,17 +8,20 @@ from pathlib import Path
 import subprocess
 import numpy as np
 
-from .preflight import scratch_to_video_offset
-from .project import Project, has_audio
+from .alignment import Alignment, measure_alignment
+from .preflight import scratch_to_video_offset, stream_seek_origin
+from .project import Project, has_audio, stream_duration
 
 
 SAMPLE_RATE = 8000
 HOP_SECONDS = 0.08
 
 
-def decode_audio(path: Path, *, seconds: float | None = None, rate: int = SAMPLE_RATE) -> np.ndarray:
-    cmd = ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error",
-           "-i", str(path)]
+def decode_audio(path: Path, *, start: float = 0.0, seconds: float | None = None, rate: int = SAMPLE_RATE) -> np.ndarray:
+    cmd = ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error"]
+    if start:
+        cmd += ["-ss", str(start)]
+    cmd += ["-i", str(path)]
     if seconds is not None:
         cmd += ["-t", str(seconds)]
     cmd += ["-map", "0:a:0", "-vn", "-ac", "1", "-ar", str(rate), "-f", "f32le", "pipe:1"]
@@ -79,21 +82,34 @@ def estimate_offset(master: np.ndarray, camera: np.ndarray, *, max_lag_seconds: 
     return round(best_lag * HOP_SECONDS, 3), round(best_score, 3)
 
 
-def synchronize(project: Project, *, max_lag_seconds: float = 60) -> dict[str, float]:
-    """Respect explicit offsets; infer others from scratch audio against lav."""
-    offsets = {camera.name: camera.offset_seconds for camera in project.cameras}
-    automatic = [c for c in project.cameras if c.offset_seconds is None]
-    if automatic:
-        master = energy_envelope(decode_audio(project.audio, seconds=150))
-        for camera in automatic:
-            if not has_audio(camera.path):
-                raise ValueError(
-                    f"{camera.name}: no scratch audio for synchronization; "
-                    "supply offset_seconds in the manifest"
-                )
-            envelope = energy_envelope(decode_audio(camera.path, seconds=150))
-            offset, _quality = estimate_offset(
-                master, envelope, max_lag_seconds=max_lag_seconds
+def synchronize_maps(project: Project, *, max_lag_seconds: float = 60) -> dict[str, Alignment]:
+    """Derive audio-clock maps; never resample or alter the master recording."""
+    result = {}
+    for camera in project.cameras:
+        if camera.offset_seconds is not None:
+            result[camera.name] = Alignment(camera.offset_seconds, camera.time_scale, None, 0)
+            continue
+        if not has_audio(camera.path):
+            raise ValueError(f"{camera.name}: no scratch audio; supply offset_seconds in the manifest")
+        try:
+            camera_origin = stream_seek_origin(camera.path, "audio")
+            master_origin = stream_seek_origin(project.audio, "audio")
+            measured = measure_alignment(
+                lambda start, count: decode_audio(camera.path, start=camera_origin + start, seconds=count),
+                lambda start, count: decode_audio(project.audio, start=master_origin + start, seconds=count),
+                stream_duration(camera.path, "audio"), stream_duration(project.audio, "audio"),
+                SAMPLE_RATE, max_lag_seconds,
             )
-            offsets[camera.name] = offset + scratch_to_video_offset(camera.path)
-    return {name: float(offset) for name, offset in offsets.items()}
+        except ValueError as exc:
+            raise ValueError(f"{camera.name}: {exc}") from exc
+        result[camera.name] = Alignment(
+            measured.offset + scratch_to_video_offset(camera.path) * measured.scale,
+            measured.scale, measured.confidence, measured.windows, measured.warning,
+        )
+    return result
+
+
+def synchronize(project: Project, *, max_lag_seconds: float = 60) -> dict[str, float]:
+    """Return source starts for callers that only consume constant offsets."""
+    return {name: value.offset for name, value in
+            synchronize_maps(project, max_lag_seconds=max_lag_seconds).items()}

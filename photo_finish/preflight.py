@@ -33,10 +33,14 @@ def _relative_stream_start(stream: dict, container: dict) -> float:
         return 0.0
 
 
-def video_seek_origin(path: Path) -> float:
+def stream_seek_origin(path: Path, kind: str) -> float:
     """FFmpeg input seeks are relative to the container, not always to video."""
-    stream, _, container = _selected_stream(path, "video")
+    stream, _, container = _selected_stream(path, kind)
     return _relative_stream_start(stream, container)
+
+
+def video_seek_origin(path: Path) -> float:
+    return stream_seek_origin(path, "video")
 
 
 def scratch_to_video_offset(path: Path) -> float:
@@ -85,17 +89,18 @@ def inspect_project(project: Project, offsets: dict[str, float] | None = None,
         if source == project.slides and offset is None:
             offset = 0.0
         length = details["duration"]
+        scale = source.time_scale
         available = []
         if offset is not None:
             first = 0.0
             for a, b in (*source.unavailable, (length, length)):
-                left, right = max(0.0, offset + first), min(master["duration"], offset + min(length, a))
+                left, right = max(0.0, offset + first * scale), min(master["duration"], offset + min(length, a) * scale)
                 if left < right:
                     available.append([left, right])
                 first = b
         rows.append(dict(details, name=source.name, label=source.label or source.name, role=source.role, offset_seconds=offset,
                          available=available if offset is not None else None,
-                         source_unavailable=source.unavailable, scratch_audio=has_audio(source.path),
+                         source_unavailable=source.unavailable, time_scale=scale, scratch_audio=has_audio(source.path),
                          slides=source == project.slides))
     gaps = []
     tail = 0.0
