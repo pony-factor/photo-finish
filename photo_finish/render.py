@@ -40,6 +40,31 @@ def video_filter(shot: Shot, *, width: int, height: int, fps: int) -> str:
             f"crop={width}:{height},setsar=1,fps={fps},format=yuv420p")
 
 
+def composition_filter(layout: str, *, width: int, height: int, fps: int,
+                       camera_clock: float) -> str:
+    """Fit both inputs, without cropping slide content or stretching either one."""
+    if min(width, height) < 16:
+        raise ValueError("Slide compositions require a canvas of at least 16 by 16 pixels")
+
+    def fit(w: int, h: int, scale: float) -> str:
+        return (f"setpts=(PTS-STARTPTS)*{scale:.12f},fps={fps},"
+                "scale=max(2\\,round(iw*sar/2)*2):ih,setsar=1,"
+                f"scale={w}:{h}:force_original_aspect_ratio=decrease:force_divisible_by=2,"
+                f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:black,setsar=1,format=yuv420p,"
+                f"tpad=stop_mode=clone:stop_duration={2 / fps}")
+
+    if layout == "split":
+        slide_width = round(width / 3) * 2
+        return (f"[0:v]{fit(slide_width, height, 1)}[slide];"
+                f"[1:v]{fit(width-slide_width, height, camera_clock)}[camera];"
+                "[slide][camera]hstack=shortest=1[v]")
+    inset_w, inset_h = round(width / 8) * 2, round(height / 8) * 2
+    margin = max(2, (min(width, height) // 50) // 2 * 2)
+    return (f"[0:v]{fit(width, height, 1)}[slide];"
+            f"[1:v]{fit(inset_w, inset_h, camera_clock)}[camera];"
+            f"[slide][camera]overlay=W-w-{margin}:H-h-{margin}:shortest=1[v]")
+
+
 def _run(command: list[str]) -> None:
     try:
         subprocess.run(command, check=True, capture_output=True)
@@ -91,16 +116,25 @@ def render(project: Project, plan: EditPlan, output: str | Path, *,
             if local_time < -0.005:
                 raise ValueError(f"Negative source time for {shot.source}")
             segment = scratch / f"segment-{index:05d}.mp4"
-            command = [
-                "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
-                "-ss", str(max(0.0, local_time) + seek_origins[shot.source]), "-i", str(source.path),
-                "-an", "-map", "0:v:0", "-frames:v", str(frames[index]),
-                "-vf", f"setpts=(PTS-STARTPTS)*{scale:.12f},"
-                + video_filter(shot, width=width, height=height, fps=fps)
-                + f",tpad=stop_mode=clone:stop_duration={2 / fps}",
-                "-c:v", "libx264", "-preset", "medium", "-crf", "20",
-                "-pix_fmt", "yuv420p", "-r", str(fps), str(segment),
-            ]
+            command = ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
+                       "-ss", str(max(0.0, local_time) + seek_origins[shot.source]), "-i", str(source.path)]
+            if shot.presenter_source:
+                presenter = shot.presenter_source
+                camera_clock = plan.time_scales.get(presenter, 1.0)
+                camera_time = (shot.start - plan.offsets[presenter]) / camera_clock
+                command += ["-ss", str(max(0., camera_time) + seek_origins[presenter]),
+                            "-i", str(sources[presenter].path), "-filter_complex_threads", "1",
+                            "-filter_complex", composition_filter(shot.slide_layout, width=width,
+                                                                  height=height, fps=fps, camera_clock=camera_clock),
+                            "-map", "[v]"]
+            else:
+                command += ["-map", "0:v:0",
+                            "-vf", f"setpts=(PTS-STARTPTS)*{scale:.12f},"
+                            + video_filter(shot, width=width, height=height, fps=fps)
+                            + f",tpad=stop_mode=clone:stop_duration={2 / fps}"]
+            command += ["-an", "-frames:v", str(frames[index]),
+                        "-c:v", "libx264", "-preset", "medium", "-crf", "20",
+                        "-pix_fmt", "yuv420p", "-r", str(fps), str(segment)]
             _run(command)
             segment_duration = stream_duration(segment, "video")
             if abs(segment_duration - frames[index] / fps) > 0.5 / fps:

@@ -228,3 +228,9 @@ photo-finish import-slides deck.pdf timing.json -o slides.mp4 > slide-provenance
 Set `"slides": {"path": "slides.mp4", "offset_seconds": 0}` in the project manifest to align the recording with the beginning of the microphone timeline. Times snap to the nearest frame at the chosen frame rate (default 30); the last page stays visible until the specified duration. The JSON report records the PDF's SHA-256 and the exact, end-exclusive frame range for each page. The PDF stays unchanged, and the command refuses to replace an existing MP4. Set `--width` and `--height` to adjust the output canvas; pages are letterboxed rather than stretched.
 
 For PowerPoint, export a PDF first. Static imports cannot reproduce builds, animations or media; use a recorded slide feed for those. Both formats are optional, and neither requires transcription.
+
+### Choose a slide layout
+
+For an automatically generated plan, use `--slide-layout full` (default), `pip` for a presenter inset, `split` for slide and camera panels, or `off` for speaker-only. These options do not change the microphone. When no single camera covers an entire slide shot, the automatic plan falls back to a full slide for that shot.
+
+When editing a saved plan, add `"slide_layout": "pip"` or `"slide_layout": "split"` and `"presenter_source": "front"` to a slide shot, substituting a camera that covers that shot. To show the slide alone, omit both fields. Side-by-side keeps the entire slide visible; choose it if an inset would cover slide content.

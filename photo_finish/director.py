@@ -23,6 +23,8 @@ class Shot:
     gentle_pan: bool = False
     reason: str | None = None
     crop_x: tuple[float, float] | list[float] | None = None
+    slide_layout: str | None = None
+    presenter_source: str | None = None
 
 
 @dataclass
@@ -89,6 +91,9 @@ class EditPlan:
             raise ValueError("Project source names must be unique")
         if names != self.roles.keys() or sources.keys() != self.offsets.keys():
             raise ValueError("Edit plan sources do not match this project")
+        for shot in self.shots:
+            if shot.presenter_source is not None and shot.presenter_source not in names:
+                raise ValueError("Slide composition presenter must be a project camera")
         if Path(self.audio).resolve() != project.audio.resolve():
             raise ValueError("Edit plan audio does not match this project's microphone")
         end = stream_duration(project.audio, "audio")
@@ -98,6 +103,9 @@ class EditPlan:
         for shot in self.shots:
             if not _source_available(sources[shot.source], self.offsets, lengths, shot.start, shot.end, self.time_scales):
                 raise ValueError(f"{shot.source}: video does not cover {shot.start:g}–{shot.end:g}s")
+            if shot.presenter_source and not _source_available(sources[shot.presenter_source], self.offsets,
+                    lengths, shot.start, shot.end, self.time_scales):
+                raise ValueError(f"{shot.presenter_source}: presenter video does not cover the slide shot")
 
     def save(self, filename: str | Path) -> None:
         payload = {
@@ -182,6 +190,11 @@ def validate_shots(shots: list[Shot], end: float) -> None:
                 or type(shot.gentle_pan) is not bool
                 or (shot.reason is not None and not isinstance(shot.reason, str))):
             raise ValueError("Edit contains an invalid shot source, role or pan")
+        if shot.slide_layout is not None or shot.presenter_source is not None:
+            if (shot.kind != "slides" or shot.slide_layout not in ("pip", "split")
+                    or not isinstance(shot.presenter_source, str) or not shot.presenter_source.strip()
+                    or shot.presenter_source == shot.source):
+                raise ValueError("A slide composition requires pip or split and a separate presenter camera")
         path = shot.crop_x
         if path is not None and (shot.kind not in {"side", "closeup"} or shot.gentle_pan
                 or shot.end - shot.start < 5 or not isinstance(path, (list, tuple))
@@ -220,6 +233,7 @@ class CameraVision(Protocol):
 def make_plan(project: Project, offsets: dict[str, float], *,
               time_scales: dict[str, float] | None = None,
               step: float = 2.0, min_shot: float = 4.0, side_max: float = 12.0,
+              slide_layout: str = "full",
               on_progress: Callable[[str], None] | None = None,
               on_roles: Callable[[dict[str, dict]], None] | None = None,
               on_prosody: Callable[[list[AudioMoment]], None] | None = None,
@@ -231,6 +245,8 @@ def make_plan(project: Project, offsets: dict[str, float], *,
     Preserve every millisecond of the separate microphone recording. Visual-only
     cuts do not affect speech, silence, fillers, or delivery.
     """
+    if slide_layout not in ("full", "pip", "split", "off"):
+        raise ValueError("Invalid slide layout")
     if step <= 0 or min_shot <= 0 or side_max < min_shot:
         raise ValueError("Invalid cut timing parameters")
     scales = {c.name: c.time_scale for c in project.cameras} if time_scales is None else time_scales
@@ -286,13 +302,21 @@ def make_plan(project: Project, offsets: dict[str, float], *,
                         local = (start + duration * fraction - offsets[active]) / scales.get(active, 1.)
                         return sampler.snapshot(camera.path, local)
                     crop = side_crop(sample_face(.2), sample_face(.8), duration)
-                shots.append(Shot(start, until, active, kind, False, reason, crop))
+                presenter = None
+                if kind == "slides" and slide_layout in ("pip", "split"):
+                    order = sorted(project.cameras, key=lambda camera: camera.name != main)
+                    presenter = next((camera.name for camera in order if _source_available(
+                        camera, time_offsets, lengths, start, until, scales)), None)
+                shots.append(Shot(start, until, active, kind, False, reason, crop,
+                                  slide_layout if presenter else None, presenter))
 
         if on_progress:
             on_progress("Planning cuts from prosody, gestures and visual composition")
         sample_times = [moment.time for moment in moments]
         cuts = {0.0, end, *(t for t in sample_times if 0 < t < end)}
         for source in sources.values():
+            if slide_layout == "off" and source is project.slides:
+                continue
             offset = time_offsets[source.name]
             edits = (0, lengths[source.name], *(point for span in source.unavailable for point in span))
             scale = scales.get(source.name, 1.0)
@@ -356,7 +380,7 @@ def make_plan(project: Project, offsets: dict[str, float], *,
 
             other = max(candidates, key=desirability).name if candidates else main_choice
             slides_active = False
-            if project.slides and _source_available(project.slides, time_offsets, lengths, t, limit, scales):
+            if slide_layout != "off" and project.slides and _source_available(project.slides, time_offsets, lengths, t, limit, scales):
                 if t >= step and sampler.slide_changed(project.slides, t, t - step):
                     slide_until = t + 8.0
                 slides_active = t < slide_until and not prefer_main

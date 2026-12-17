@@ -54,6 +54,10 @@ def main(argv: list[str] | None = None) -> int:
     render_cmd.add_argument("--vision", choices=("opencv", "off"), default="opencv",
                             help="Camera analysis for automatic plans; not used with --from-plan")
 
+    for command in (plan_cmd, render_cmd):
+        command.add_argument("--slide-layout", choices=("full", "pip", "split", "off"), default="full",
+                             help="Layout for automatic slide cuts; edited plans use their own layouts")
+
     slides_cmd = actions.add_parser("import-slides", help="Render a PDF using explicit page timings")
     slides_cmd.add_argument("pdf", type=Path)
     slides_cmd.add_argument("timing", type=Path, help="JSON page assignments in seconds")
@@ -98,7 +102,7 @@ def main(argv: list[str] | None = None) -> int:
                       file=sys.stderr)
                 if clock.warning:
                     print(f"{name}: {clock.warning}", file=sys.stderr)
-            plan = make_plan(project, offsets,
+            plan = make_plan(project, offsets, slide_layout=args.slide_layout,
                              time_scales={name: value.scale for name, value in alignment.items()},
                              on_progress=lambda s: print(s, file=sys.stderr),
                              on_roles=(lambda evidence: print(json.dumps({"camera_roles": evidence}), file=sys.stderr))
