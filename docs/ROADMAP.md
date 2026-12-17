@@ -15,7 +15,7 @@ _Last reviewed: 2026-10-26. Ordered roadmap, not a claim that the proposed featu
 7. **Director-quality visual intentions.** Prefer the main/front view for expressive phrases, high-energy vocal inflection and gestures. During long visually/vocally steady passages, a clear side shot with an understated digitally animated crop can refresh composition.
 8. **Not random or fixed-interval switching.** Cuts must reflect the whole recording's rhythm, visual continuity, camera safety and likely upcoming events. Favor a composed hold over distracting over-editing.
 9. **Preserve source assets and editability.** Originals are immutable. Render a finished movie **and** a human-editable timeline/decision file; show why a cut was proposed and allow overrides.
-10. **Local-first, open-source intent.** Analyze and render offline when dependencies/models are installed. Optional advanced models must have license/provenance checks; public repo still needs an explicit open-source license (issue #21).
+10. **Local-first, open-source intent.** Analyze and render offline when dependencies/models are installed. Optional advanced models must have license/provenance checks; project source is licensed under AGPL-3.0-only; see [third-party provenance](THIRD-PARTY.md) for distribution boundaries.
 
 ## 2. Example end-user experience
 
@@ -102,7 +102,7 @@ These versions denote **target milestones**, not scheduled release dates. Work o
 1. [#2 — Preserve every moment of the lavalier and validate edited plans](https://github.com/pony-factor/photo-finish/issues/2): timeline invariant, safe source bounds, corruption prevention and test coverage.
 2. [#4 — Source inspection and N-camera timebase support](https://github.com/pony-factor/photo-finish/issues/4): reliable codec, rotation, duration, coverage and VFR handling.
 3. [#3 — Drift-aware multicamera synchronization](https://github.com/pony-factor/photo-finish/issues/3): multi-window alignment, offsets, confidence, late starts and manual fallback.
-4. [#21 — Open-source license and third-party provenance](https://github.com/pony-factor/photo-finish/issues/21): choose project license and inventory FFmpeg/model licenses before shipping external components.
+4. [#21 — Open-source license and third-party provenance](https://github.com/pony-factor/photo-finish/issues/21): declare the existing project license and inventory dependencies before shipping external components.
 5. Begin [#19 — Realistic A/V regression and aesthetics corpus](https://github.com/pony-factor/photo-finish/issues/19) immediately; continue expanding it at every phase.
 
 **Exit criteria:** Can reliably ingest 1/3/6+ cameras with mixed timing; fails safely on uncovered stretches, handles drift, and passes real-world synchronization fixtures. No audio seconds are missing.
