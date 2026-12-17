@@ -13,6 +13,7 @@ dependencies = ["numpy>=1.26", "opencv-python-headless>=4.8,<5"]
 
 [project.scripts]
 photo-finish = "photo_finish.cli:main"
+photo-finish-studio = "photo_finish.studio:main"
 
 [tool.setuptools.packages.find]
 include = ["photo_finish*"]
