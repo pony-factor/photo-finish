@@ -174,3 +174,18 @@ cropped, the director falls back to its audio and shot-timing rules. This is
 not pose estimation or hand-gesture recognition.
 
 New plans include an optional machine-readable `reason` on each timecoded shot. The director looks ahead at up to two cut points within four seconds for local acoustic emphasis or confident motion on the main camera. It can return to the main angle before an upcoming peak without trimming the lavalier track. Older plans without reasons still load; these are heuristic decisions, not a measure of editorial quality.
+
+### Edit an optional side-camera move
+
+New plans leave main and slide views steady. A side or close-up shot of at
+least five seconds can contain `"crop_x": [0.30, 0.45]` when two face samples
+support a modest horizontal move. Those two positions are fractions of the
+available horizontal crop margin (0.25–0.75). The renderer adds up to 8%
+scale for the move, easing in and out across the shot. Delete `crop_x` or set
+it to `null` to hold the framing. Keep `gentle_pan` false with a crop path;
+older plans with `gentle_pan: true` still render as before.
+
+The automatic path is a conservative face-based estimate, not hand or body
+tracking. If the face is off-center, missing, or moves too far between samples,
+the director holds the shot. A different output aspect ratio can still affect
+framing, so preview the result before export.

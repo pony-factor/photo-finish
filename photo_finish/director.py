@@ -21,6 +21,7 @@ class Shot:
     kind: str
     gentle_pan: bool = False
     reason: str | None = None
+    crop_x: tuple[float, float] | list[float] | None = None
 
 
 @dataclass
@@ -180,11 +181,33 @@ def validate_shots(shots: list[Shot], end: float) -> None:
                 or type(shot.gentle_pan) is not bool
                 or (shot.reason is not None and not isinstance(shot.reason, str))):
             raise ValueError("Edit contains an invalid shot source, role or pan")
+        path = shot.crop_x
+        if path is not None and (shot.kind not in {"side", "closeup"} or shot.gentle_pan
+                or shot.end - shot.start < 5 or not isinstance(path, (list, tuple))
+                or len(path) != 2 or not all(_finite(x) and .25 <= x <= .75 for x in path)):
+            raise ValueError("Crop path requires a side or close-up shot of at least five seconds and two positions from 0.25 to 0.75")
     if not shots or shots[0].start != 0 or not _same_time(shots[-1].end, end):
         raise ValueError("Edit would omit part of the microphone recording")
     for first, second in zip(shots, shots[1:]):
         if not _same_time(first.end, second.start):
             raise ValueError("Edit has a gap or overlap")
+
+
+def side_crop(start_view: VisualMoment | None, end_view: VisualMoment | None,
+              duration: float) -> tuple[float, float] | None:
+    """Plan a single restrained move only when both samples support it."""
+    if duration < 5 or start_view is None or end_view is None:
+        return None
+    a, b = start_view.safe_face_x, end_view.safe_face_x
+    if a is None or b is None or not .025 <= abs(b - a) <= .12:
+        return None
+
+    def into_spare_width(x: float) -> float:
+        return round(max(.25, min(.75, .5 + (x - .5) * 2.5)), 4)
+    left, right = into_spare_width(a), into_spare_width(b)
+    if abs(right - left) < .06:
+        return None
+    return left, right
 
 
 def make_plan(project: Project, offsets: dict[str, float], *,
@@ -245,8 +268,15 @@ def make_plan(project: Project, offsets: dict[str, float], *,
         def append(until: float) -> None:
             if active is not None and until > start:
                 kind = "slides" if project.slides and active == project.slides.name else roles[active]
-                shots.append(Shot(start, until, active,
-                                  kind, kind in {"side", "closeup"}, reason))
+                crop = None
+                duration = until - start
+                if kind in {"side", "closeup"} and duration >= 5:
+                    camera = sources[active]
+                    def sample_face(fraction: float) -> VisualMoment | None:
+                        local = (start + duration * fraction - offsets[active]) / scales.get(active, 1.)
+                        return sampler.snapshot(camera.path, local)
+                    crop = side_crop(sample_face(.2), sample_face(.8), duration)
+                shots.append(Shot(start, until, active, kind, False, reason, crop))
 
         if on_progress:
             on_progress("Planning cuts from prosody, gestures and visual composition")

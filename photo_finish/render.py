@@ -17,6 +17,18 @@ def video_filter(shot: Shot, *, width: int, height: int, fps: int) -> str:
         return (f"scale={width}:{height}:force_original_aspect_ratio=decrease,"
                 f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:black,"
                 f"setsar=1,fps={fps},format=yuv420p")
+    if shot.crop_x is not None:
+        # Crop after output-FPS sampling so the ease uses the rendered clock.
+        # Spare width coordinates cannot leave the scaled image.
+        zoom_width = round(width * 1.08 / 2) * 2
+        zoom_height = round(height * 1.08 / 2) * 2
+        a, b = shot.crop_x
+        span = max(1, round((shot.end - shot.start) * fps) - 1)
+        u = f"min(n/{span}\\,1)"
+        x = f"(iw-ow)*({a:.5f}+({b-a:.5f})*({u})*({u})*(3-2*({u})))"
+        return (f"scale={zoom_width}:{zoom_height}:force_original_aspect_ratio=increase,"
+                f"setsar=1,fps={fps},crop={width}:{height}:{x}:(ih-oh)/2:exact=1,"
+                f"format=yuv420p")
     if shot.gentle_pan:
         # Spare 8% space for a subtle horizontal digital camera move.
         zoom_width = round(width * 1.08 / 2) * 2

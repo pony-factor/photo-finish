@@ -136,6 +136,7 @@ class VisualMoment:
     brightness: float
     view: str = "unknown"
     movement_confidence: float = 0.0
+    safe_face_x: float | None = None
 
     @property
     def quality(self) -> float:
@@ -271,11 +272,15 @@ class VisualSampler:
                         view = "profile"
         face_fraction = 0.0
         centered = .35
+        safe_face_x = None
         if face is not None:
             x, y, fw, fh = face
             face_fraction = float(fw * fh / (w * h))
             cx, cy = (x + fw / 2) / w, (y + fh / 2) / h
             centered = max(0.0, 1 - abs(cx - .5) * 1.65 - abs(cy - .45) * .7)
+            if (.30 <= cx <= .70 and .17 <= cy <= .61 and face_fraction <= .12
+                    and 1.60 <= w / h <= 1.95):
+                safe_face_x = cx
         sharpness = min(1.0, float(cv2.Laplacian(gray, cv2.CV_64F).var()) / 150)
         brightness = min(1.0, float(np.mean(gray)) / 90)
         movement = confidence = 0.
@@ -285,7 +290,7 @@ class VisualSampler:
                 movement, confidence = presenter_motion(
                     cv2.cvtColor(previous, cv2.COLOR_BGR2GRAY), gray, tuple(map(int, face)))
         return VisualMoment(face is not None, face_fraction, centered,
-                            sharpness, movement, brightness, view, confidence)
+                            sharpness, movement, brightness, view, confidence, safe_face_x)
 
     def slide_changed(self, slide: Source, current: float, previous: float) -> bool:
         offset = slide.offset_seconds or 0.0
