@@ -22,6 +22,7 @@ def main(argv: list[str] | None = None) -> int:
     inspect_cmd = actions.add_parser("inspect", help="Inspect supplied sources and media metadata")
     inspect_cmd.add_argument("project", type=Path)
     inspect_cmd.add_argument("--json", action="store_true", help="Show stream metadata and coverage as JSON")
+    inspect_cmd.add_argument("--verify-decode", action="store_true", help="Decode selected streams to check for corruption")
 
     plan_cmd = actions.add_parser("plan", help="Analyze cameras and create an editable JSON cut plan")
     plan_cmd.add_argument("project", type=Path)
@@ -42,7 +43,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         project = load_project(args.project)
         if args.action == "inspect":
-            report = inspect_project(project)
+            report = inspect_project(project, verify_decode=args.verify_decode)
             if args.json:
                 print(json.dumps(report, indent=2))
             else:
@@ -52,6 +53,8 @@ def main(argv: list[str] | None = None) -> int:
                     print("Alignment pending:", ", ".join(report["pending_alignment"]))
                 for start, end in report["uncovered_by_aligned_cameras"]:
                     print(f"No aligned camera: {start:g}–{end:g}s")
+                if report["decode_verified"]:
+                    print("Decoded and verified all selected media streams.")
             return 0
 
         if args.action == "render" and args.from_plan:
