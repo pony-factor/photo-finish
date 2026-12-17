@@ -40,7 +40,11 @@ class EditPlan:
     @classmethod
     def load(cls, filename: str | Path) -> "EditPlan":
         """Load a user-editable cut plan for re-rendering."""
-        data = json.loads(Path(filename).read_text(encoding="utf-8"))
+        return cls.from_data(json.loads(Path(filename).read_text(encoding="utf-8")))
+
+    @classmethod
+    def from_data(cls, data: object) -> "EditPlan":
+        """Validate an editable cut plan from parsed JSON."""
         fields = {"duration", "audio", "main_camera", "offsets", "roles", "shots"}
         if not isinstance(data, dict) or not fields <= data.keys() <= fields | {"time_scales"}:
             raise ValueError("Edit plan is missing required fields or uses an unknown schema")
