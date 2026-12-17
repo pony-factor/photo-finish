@@ -77,6 +77,7 @@ class VisualMoment:
     sharpness: float
     movement: float
     brightness: float
+    view: str = "unknown"
 
     @property
     def quality(self) -> float:
@@ -91,6 +92,7 @@ class VisualSampler:
         self._face = cv2.CascadeClassifier(
             cv2.data.haarcascades + "haarcascade_frontalface_default.xml"
         )
+        self._profile = cv2.CascadeClassifier(cv2.data.haarcascades + "haarcascade_profileface.xml")
         if self._face.empty():
             raise RuntimeError("OpenCV's bundled face classifier was not found")
 
@@ -131,7 +133,19 @@ class VisualSampler:
         faces = self._face.detectMultiScale(gray, scaleFactor=1.15, minNeighbors=4,
                                             minSize=(22, 22))
         face = max(faces, key=lambda f: f[2] * f[3]) if len(faces) else None
+        view = "front" if face is not None else "unknown"
         h, w = gray.shape
+        if face is None and not self._profile.empty():
+            for mirror in (False, True):
+                probe = cv2.flip(gray, 1) if mirror else gray
+                profiles = self._profile.detectMultiScale(
+                    probe, scaleFactor=1.15, minNeighbors=4, minSize=(22, 22))
+                if len(profiles):
+                    x, y, width, height = max(profiles, key=lambda rect: rect[2] * rect[3])
+                    found = (w - x - width if mirror else x, y, width, height)
+                    if face is None or width * height > face[2] * face[3]:
+                        face = found
+                        view = "profile"
         face_fraction = 0.0
         centered = .35
         if face is not None:
@@ -148,7 +162,7 @@ class VisualSampler:
             b = cv2.GaussianBlur(gray, (7, 7), 0)
             movement = min(1.0, float(np.mean(cv2.absdiff(a, b))) / 18)
         return VisualMoment(face is not None, face_fraction, centered,
-                            sharpness, movement, brightness)
+                            sharpness, movement, brightness, view)
 
     def slide_changed(self, slide: Source, current: float, previous: float) -> bool:
         offset = slide.offset_seconds or 0.0
@@ -171,8 +185,8 @@ def choose_main(cameras: tuple[Source, ...],
         frames = snapshots.get(cam.name, [])
         if not frames:
             return -1.0
-        return sum((.5 * f.quality + .35 * float(f.face_visible)
-                    + .15 * (1 - min(1.0, f.face_fraction * 5)))
+        return sum((.5 * f.quality + .35 * float(f.view == "front")
+                    + .15 * (1 - min(1.0, abs(f.face_fraction - .06) / .10)))
                    for f in frames) / len(frames)
     automatic = [cam for cam in cameras if cam.role == "auto"]
     candidates = automatic or list(cameras)

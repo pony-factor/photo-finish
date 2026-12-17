@@ -109,25 +109,40 @@ class EditPlan:
         Path(filename).write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
 
 
+def assess_camera_roles(project: Project, main: str,
+                        snapshots: dict[str, list[VisualMoment]]) -> tuple[dict[str, str], dict[str, dict]]:
+    """Decide once from multiple samples; never infer a person’s identity."""
+    roles = {}
+    evidence = {}
+    for camera in project.cameras:
+        frames = snapshots.get(camera.name, [])
+        visible = [frame for frame in frames if frame.face_visible]
+        frontal = sum(frame.view == "front" for frame in visible)
+        profiles = sum(frame.view == "profile" for frame in visible)
+        fraction = sorted(f.face_fraction for f in visible)
+        typical = fraction[len(fraction) // 2] if fraction else 0
+        divisor = max(3, len(frames))
+        if camera.role != "auto":
+            role, confidence, rationale = camera.role, None, "Explicit manifest role"
+        elif camera.name == main:
+            role, confidence, rationale = "main", frontal / divisor, "Selected primary feed; confidence is frontal evidence"
+        elif profiles >= 2 and profiles > frontal:
+            role, confidence, rationale = "side", profiles / divisor, "Repeated profile detection"
+        elif len(visible) >= 2 and typical >= .11:
+            role, confidence, rationale = "closeup", len(visible) / divisor, "Repeated large face within frame"
+        elif len(visible) >= 2 and typical < .017:
+            role, confidence, rationale = "wide", len(visible) / divisor, "Repeated small face within frame"
+        else:
+            role, confidence, rationale = "side", None, "Fallback alternate feed; role uncertain"
+        roles[camera.name] = role
+        evidence[camera.name] = dict(role=role, confidence=confidence, reason=rationale,
+                                     frames=len(frames), frontal=frontal, profile=profiles)
+    return roles, evidence
+
+
 def camera_roles(project: Project, main: str,
                  snapshots: dict[str, list[VisualMoment]]) -> dict[str, str]:
-    """Classify at the beginning; per-camera role overrides take precedence."""
-    roles: dict[str, str] = {}
-    for camera in project.cameras:
-        if camera.role != "auto":
-            roles[camera.name] = camera.role
-        elif camera.name == main:
-            roles[camera.name] = "main"
-        else:
-            frames = snapshots.get(camera.name, [])
-            fraction = sum(f.face_fraction for f in frames) / len(frames) if frames else 0
-            if fraction >= .11:
-                roles[camera.name] = "closeup"
-            elif frames and sum(f.face_visible for f in frames) / len(frames) > .5 and fraction < .017:
-                roles[camera.name] = "wide"
-            else:
-                roles[camera.name] = "side"
-    return roles
+    return assess_camera_roles(project, main, snapshots)[0]
 
 
 def _source_available(source: Source, offsets: dict[str, float],
@@ -173,7 +188,8 @@ def validate_shots(shots: list[Shot], end: float) -> None:
 def make_plan(project: Project, offsets: dict[str, float], *,
               time_scales: dict[str, float] | None = None,
               step: float = 2.0, min_shot: float = 4.0, side_max: float = 12.0,
-              on_progress: Callable[[str], None] | None = None) -> EditPlan:
+              on_progress: Callable[[str], None] | None = None,
+              on_roles: Callable[[dict[str, dict]], None] | None = None) -> EditPlan:
     """Use the main angle for emphasis/movement and side angles for steady delivery.
 
     Preserve every millisecond of the separate microphone recording. Visual-only
@@ -192,11 +208,17 @@ def make_plan(project: Project, offsets: dict[str, float], *,
             on_progress("Classifying cameras from their opening frames")
         initial: dict[str, list[VisualMoment]] = {}
         for camera in project.cameras:
-            frames = [sampler.snapshot(camera.path, (t - offsets[camera.name]) / scales.get(camera.name, 1.0))
-                      for t in (2.0, 4.0, 6.0)]
+            start = max(0., offsets[camera.name])
+            stop = min(end, offsets[camera.name] + lengths[camera.name] * scales.get(camera.name, 1.0))
+            opening = min(stop - start, 15.)
+            frames = [sampler.snapshot(camera.path, (start + opening * fraction - offsets[camera.name])
+                                       / scales.get(camera.name, 1.0))
+                      for fraction in (.10, .27, .44, .61, .78) if opening > 0]
             initial[camera.name] = [frame for frame in frames if frame is not None]
         main = choose_main(project.cameras, initial)
-        roles = camera_roles(project, main, initial)
+        roles, evidence = assess_camera_roles(project, main, initial)
+        if on_roles:
+            on_roles(evidence)
         sources = {c.name: c for c in project.cameras}
         if project.slides:
             sources[project.slides.name] = project.slides

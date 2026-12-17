@@ -28,6 +28,7 @@ def main(argv: list[str] | None = None) -> int:
     plan_cmd.add_argument("project", type=Path)
     plan_cmd.add_argument("-o", "--output", type=Path, default=Path("photo-finish-plan.json"))
     plan_cmd.add_argument("--max-sync-lag", type=float, default=60)
+    plan_cmd.add_argument("--explain-roles", action="store_true", help="Report opening camera role evidence to stderr")
 
     render_cmd = actions.add_parser("render", help="Build an MP4 without removing or transcribing speech")
     render_cmd.add_argument("project", type=Path)
@@ -73,7 +74,9 @@ def main(argv: list[str] | None = None) -> int:
                     print(f"{name}: {clock.warning}", file=sys.stderr)
             plan = make_plan(project, offsets,
                              time_scales={name: value.scale for name, value in alignment.items()},
-                             on_progress=lambda s: print(s, file=sys.stderr))
+                             on_progress=lambda s: print(s, file=sys.stderr),
+                             on_roles=(lambda evidence: print(json.dumps({"camera_roles": evidence}), file=sys.stderr))
+                             if getattr(args, "explain_roles", False) else None)
         if args.action == "plan":
             plan.save(args.output)
             print(f"Plan: {args.output} ({len(plan.shots)} shots)")
