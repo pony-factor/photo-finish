@@ -240,3 +240,20 @@ When editing a saved plan, add `"slide_layout": "pip"` or `"slide_layout": "spli
 Render the same saved plan with `--audio-profile gentle`, `standard` (default), or `off` (equivalent to `--no-clean-audio`). The gentle setting uses less noise reduction and a lower high-pass cutoff. Both processed profiles aim for −16 LUFS and −1.5 dBTP before AAC encoding. Those are targets, not guarantees for every clip. Off still encodes AAC without applying cleanup.
 
 Add `--audio-report` to measure the source and final encoded audio and print their integrated LUFS and true peak as JSON to stderr. An unmeasurable value, such as the integrated loudness of silence, is reported as `null`. The report flags a source peak at or above 0 dBTP for listening review; it cannot determine or repair pre-existing clipped samples. All modes keep the complete recording, and none change the camera edit.
+
+
+### Optional manual camera matching (SDR)
+
+To reduce a visible jump between matching camera views, add a camera-only
+`"grade": {"luma": 8, "cb": -3, "cr": 2, "contrast": 1.03}` object to that
+camera in the project JSON. Omit it on the reference camera. Adjust in a small
+test export at a cut: `luma` lifts or lowers brightness (±24 code values),
+`cb` shifts blue/yellow and `cr` shifts red/cyan (each ±16), and `contrast`
+scales contrast around the luma midpoint (0.8–1.2). Unspecified values are
+neutral. The same correction applies to every shot from that camera, including
+the camera pane of slide layouts, without modifying slides or the source files.
+
+Non-neutral grading requires explicitly tagged limited-range Rec.709 SDR.
+Grading refuses HDR, missing tags, and incompatible metadata rather than
+guessing or applying another tone map. This is manual calibration, not automatic
+skin-tone matching, HDR delivery, or correction for lighting changes mid-shot.

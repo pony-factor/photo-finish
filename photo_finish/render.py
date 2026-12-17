@@ -10,7 +10,23 @@ from typing import Callable
 from .director import EditPlan, Shot
 from .mastering import AUDIO_PROFILES, measure_audio
 from .preflight import video_seek_origin
-from .project import Project, Source, stream_duration
+from .project import CameraGrade, Project, Source, probe, stream_duration
+
+
+def _grade_filter(source: Source) -> str:
+    grade = source.grade
+    if grade is None or grade == CameraGrade():
+        return ""
+    stream = next((s for s in probe(source.path).get("streams", [])
+                   if s.get("codec_type") == "video"), {})
+    required = {"color_transfer": "bt709", "color_primaries": "bt709",
+                "color_space": "bt709", "color_range": "tv"}
+    if any(stream.get(key) != value for key, value in required.items()):
+        raise ValueError(f"{source.name}: camera grade requires explicitly tagged limited-range Rec.709 SDR")
+    # Adjust 8-bit limited-range code values; do not change transfer or tone map.
+    return ("format=yuv420p,lutyuv="
+            f"y='clip((val-126)*{grade.contrast:.6f}+126+{grade.luma:.6f},16,235)':"
+            f"u='clip(val+{grade.cb:.6f},16,240)':v='clip(val+{grade.cr:.6f},16,240)',")
 
 
 def video_filter(shot: Shot, *, width: int, height: int, fps: int) -> str:
@@ -43,13 +59,13 @@ def video_filter(shot: Shot, *, width: int, height: int, fps: int) -> str:
 
 
 def composition_filter(layout: str, *, width: int, height: int, fps: int,
-                       camera_clock: float) -> str:
+                       camera_clock: float, camera_grade: str = "") -> str:
     """Fit both inputs, without cropping slide content or stretching either one."""
     if min(width, height) < 16:
         raise ValueError("Slide compositions require a canvas of at least 16 by 16 pixels")
 
-    def fit(w: int, h: int, scale: float) -> str:
-        return (f"setpts=(PTS-STARTPTS)*{scale:.12f},fps={fps},"
+    def fit(w: int, h: int, scale: float, grade: str = "") -> str:
+        return (f"setpts=(PTS-STARTPTS)*{scale:.12f},fps={fps}," + grade +
                 "scale=max(2\\,round(iw*sar/2)*2):ih,setsar=1,"
                 f"scale={w}:{h}:force_original_aspect_ratio=decrease:force_divisible_by=2,"
                 f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:black,setsar=1,format=yuv420p,"
@@ -58,12 +74,12 @@ def composition_filter(layout: str, *, width: int, height: int, fps: int,
     if layout == "split":
         slide_width = round(width / 3) * 2
         return (f"[0:v]{fit(slide_width, height, 1)}[slide];"
-                f"[1:v]{fit(width-slide_width, height, camera_clock)}[camera];"
+                f"[1:v]{fit(width-slide_width, height, camera_clock, camera_grade)}[camera];"
                 "[slide][camera]hstack=shortest=1[v]")
     inset_w, inset_h = round(width / 8) * 2, round(height / 8) * 2
     margin = max(2, (min(width, height) // 50) // 2 * 2)
     return (f"[0:v]{fit(width, height, 1)}[slide];"
-            f"[1:v]{fit(inset_w, inset_h, camera_clock)}[camera];"
+            f"[1:v]{fit(inset_w, inset_h, camera_clock, camera_grade)}[camera];"
             f"[slide][camera]overlay=W-w-{margin}:H-h-{margin}:shortest=1[v]")
 
 
@@ -111,6 +127,8 @@ def render(project: Project, plan: EditPlan, output: str | Path, *,
     sources: dict[str, Source] = {c.name: c for c in project.cameras}
     if project.slides:
         sources[project.slides.name] = project.slides
+    active = {shot.source for shot in plan.shots} | {shot.presenter_source for shot in plan.shots}
+    grades = {name: _grade_filter(src) for name, src in sources.items() if name in active}
     seek_origins = {name: video_seek_origin(src.path) for name, src in sources.items()}
     with tempfile.TemporaryDirectory(prefix=".photo-finish-", dir=dest.parent) as work:
         scratch = Path(work)
@@ -131,12 +149,13 @@ def render(project: Project, plan: EditPlan, output: str | Path, *,
                 command += ["-ss", str(max(0., camera_time) + seek_origins[presenter]),
                             "-i", str(sources[presenter].path), "-filter_complex_threads", "1",
                             "-filter_complex", composition_filter(shot.slide_layout, width=width,
-                                                                  height=height, fps=fps, camera_clock=camera_clock),
+                                                                  height=height, fps=fps, camera_clock=camera_clock,
+                                                                  camera_grade=grades[presenter]),
                             "-map", "[v]"]
             else:
                 command += ["-map", "0:v:0",
                             "-vf", f"setpts=(PTS-STARTPTS)*{scale:.12f},"
-                            + video_filter(shot, width=width, height=height, fps=fps)
+                            + grades[shot.source] + video_filter(shot, width=width, height=height, fps=fps)
                             + f",tpad=stop_mode=clone:stop_duration={2 / fps}"]
             command += ["-an", "-frames:v", str(frames[index]),
                         "-c:v", "libx264", "-preset", "medium", "-crf", "20",
