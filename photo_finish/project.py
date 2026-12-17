@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from fractions import Fraction
 import json
 import math
 from pathlib import Path
@@ -17,6 +18,8 @@ class Source:
     path: Path
     role: str = "auto"
     offset_seconds: float | None = None
+    unavailable: tuple[tuple[float, float], ...] = ()
+    label: str | None = None
 
 
 @dataclass(frozen=True)
@@ -45,7 +48,20 @@ def _source(item: object, base: Path, index: int, *, slides: bool = False) -> So
         offset = float(offset)
         if not math.isfinite(offset):
             raise ValueError("offset_seconds must be finite")
-    return Source(name, path, role, offset)
+    windows = item.get("unavailable", [])
+    if not isinstance(windows, list):
+        raise ValueError(f"{name}: unavailable must be an array of [start, end] pairs")
+    unavailable = []
+    for window in windows:
+        if (not isinstance(window, list) or len(window) != 2
+                or any(type(value) not in (int, float) or not 0 <= value < math.inf for value in window)
+                or window[1] <= window[0] or (unavailable and window[0] < unavailable[-1][1])):
+            raise ValueError(f"{name}: unavailable intervals must be finite, ordered and nonoverlapping")
+        unavailable.append(tuple(window))
+    label = item.get("label", name)
+    if not isinstance(label, str) or not label.strip():
+        raise ValueError(f"{name}: label must be a nonempty string")
+    return Source(name, path, role, offset, tuple(unavailable), label)
 
 
 def load_project(manifest: str | Path) -> Project:
@@ -96,6 +112,10 @@ def duration(path: Path) -> float:
 
 def stream_duration(path: Path, kind: str) -> float:
     """Inspect the same first stream that the renderer maps."""
+    return _selected_stream(path, kind)[1]
+
+
+def _selected_stream(path: Path, kind: str) -> tuple[dict, float, dict]:
     info = probe(path)
     stream = next((s for s in info.get("streams", []) if s.get("codec_type") == kind), None)
     if stream is None or (kind == "video" and stream.get("disposition", {}).get("attached_pic")):
@@ -104,7 +124,6 @@ def stream_duration(path: Path, kind: str) -> float:
     ticks, scale = stream.get("duration_ts"), stream.get("time_base")
     try:
         if ticks is not None and scale:
-            from fractions import Fraction
             result = float(int(ticks) * Fraction(scale))
         else:
             if value in (None, "N/A"):
@@ -119,7 +138,7 @@ def stream_duration(path: Path, kind: str) -> float:
         raise ValueError(f"{path}: unknown {kind} stream duration") from exc
     if not math.isfinite(result) or result <= 0:
         raise ValueError(f"{path}: invalid {kind} stream duration")
-    return result
+    return stream, result, info.get("format", {})
 
 
 def has_audio(path: Path) -> bool:

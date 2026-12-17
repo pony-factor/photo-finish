@@ -2,11 +2,13 @@
 from __future__ import annotations
 
 import argparse
+import json
 from pathlib import Path
 import sys
 
 from .director import EditPlan, make_plan
-from .project import load_project, probe
+from .preflight import inspect_project
+from .project import load_project
 from .render import render
 from .sync import synchronize
 
@@ -19,6 +21,7 @@ def main(argv: list[str] | None = None) -> int:
     actions = parser.add_subparsers(dest="action", required=True)
     inspect_cmd = actions.add_parser("inspect", help="Inspect supplied sources and media metadata")
     inspect_cmd.add_argument("project", type=Path)
+    inspect_cmd.add_argument("--json", action="store_true", help="Show stream metadata and coverage as JSON")
 
     plan_cmd = actions.add_parser("plan", help="Analyze cameras and create an editable JSON cut plan")
     plan_cmd.add_argument("project", type=Path)
@@ -39,14 +42,16 @@ def main(argv: list[str] | None = None) -> int:
     try:
         project = load_project(args.project)
         if args.action == "inspect":
-            for name, path in [
-                ("lav", project.audio),
-                *((camera.name, camera.path) for camera in project.cameras),
-                *(([("slides", project.slides.path)] if project.slides else [])),
-            ]:
-                info = probe(path)
-                length = info.get("format", {}).get("duration", "?")
-                print(f"{name}: {path} ({length}s)")
+            report = inspect_project(project)
+            if args.json:
+                print(json.dumps(report, indent=2))
+            else:
+                for source in (dict(report["audio"], name="lav"), *report["sources"]):
+                    print(f"{source['name']}: {source['path']} ({source['duration']:g}s)")
+                if report["pending_alignment"]:
+                    print("Alignment pending:", ", ".join(report["pending_alignment"]))
+                for start, end in report["uncovered_by_aligned_cameras"]:
+                    print(f"No aligned camera: {start:g}–{end:g}s")
             return 0
 
         if args.action == "render" and args.from_plan:
