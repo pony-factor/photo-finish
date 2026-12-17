@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+from dataclasses import asdict
 import json
 from pathlib import Path
 import sys
@@ -29,6 +30,8 @@ def main(argv: list[str] | None = None) -> int:
     plan_cmd.add_argument("-o", "--output", type=Path, default=Path("photo-finish-plan.json"))
     plan_cmd.add_argument("--max-sync-lag", type=float, default=60)
     plan_cmd.add_argument("--explain-roles", action="store_true", help="Report opening camera role evidence to stderr")
+
+    plan_cmd.add_argument("--explain-prosody", action="store_true", help="Report local acoustic features as JSON to stderr")
 
     render_cmd = actions.add_parser("render", help="Build an MP4 without removing or transcribing speech")
     render_cmd.add_argument("project", type=Path)
@@ -76,7 +79,11 @@ def main(argv: list[str] | None = None) -> int:
                              time_scales={name: value.scale for name, value in alignment.items()},
                              on_progress=lambda s: print(s, file=sys.stderr),
                              on_roles=(lambda evidence: print(json.dumps({"camera_roles": evidence}), file=sys.stderr))
-                             if getattr(args, "explain_roles", False) else None)
+                             if getattr(args, "explain_roles", False) else None,
+                             on_prosody=(lambda moments: print(json.dumps({
+                                 "prosody": [asdict(moment) for moment in moments]
+                             }, allow_nan=False), file=sys.stderr))
+                             if getattr(args, "explain_prosody", False) else None)
         if args.action == "plan":
             plan.save(args.output)
             print(f"Plan: {args.output} ({len(plan.shots)} shots)")

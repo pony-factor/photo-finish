@@ -189,7 +189,8 @@ def make_plan(project: Project, offsets: dict[str, float], *,
               time_scales: dict[str, float] | None = None,
               step: float = 2.0, min_shot: float = 4.0, side_max: float = 12.0,
               on_progress: Callable[[str], None] | None = None,
-              on_roles: Callable[[dict[str, dict]], None] | None = None) -> EditPlan:
+              on_roles: Callable[[dict[str, dict]], None] | None = None,
+              on_prosody: Callable[[list[AudioMoment]], None] | None = None) -> EditPlan:
     """Use the main angle for emphasis/movement and side angles for steady delivery.
 
     Preserve every millisecond of the separate microphone recording. Visual-only
@@ -203,6 +204,8 @@ def make_plan(project: Project, offsets: dict[str, float], *,
     if project.slides:
         lengths[project.slides.name] = stream_duration(project.slides.path, "video")
     moments = analyze_voice(decode_audio(project.audio), step=step)
+    if on_prosody:
+        on_prosody(moments)
     with VisualSampler() as sampler:
         if on_progress:
             on_progress("Classifying cameras from their opening frames")
@@ -267,7 +270,7 @@ def make_plan(project: Project, offsets: dict[str, float], *,
             ).name
             motion = views[main_choice].movement if views[main_choice] else 0.0
             expressive = moment.emphasis >= .48 or motion >= .64
-            steady_for = 0 if expressive or moment.pause else steady_for + (limit - t)
+            steady_for = steady_for + (limit - t) if moment.steady and not expressive else 0.
 
             candidates = [c for c in available if c.name != main_choice]
             def desirability(c: Source) -> float:

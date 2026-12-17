@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
+from math import isfinite
 import cv2
 import numpy as np
 
@@ -21,51 +22,107 @@ class AudioMoment:
     emphasis: float
     steady: bool
     pause: bool
+    confidence: float = 0.0
+    voiced_fraction: float = 0.0
+    pitch_range_semitones: float = 0.0
+    intensity_range_db: float = 0.0
+    pulse_rate: float = 0.0
+    release: float = 0.0
 
 
-def _pitch(samples: np.ndarray, rate: int) -> float:
-    """Autocorrelation F0 estimate for voiced sections; zero for unvoiced."""
-    if samples.size < 512:
-        return 0.0
-    frame = samples[:min(samples.size, 2048)].astype(np.float64)
-    frame = (frame - frame.mean()) * np.hanning(len(frame))
-    if np.sqrt(np.mean(frame * frame)) < .001:
-        return 0.0
-    nfft = 1 << (len(frame) * 2 - 1).bit_length()
-    spectrum = np.fft.rfft(frame, n=nfft)
-    correlation = np.fft.irfft(spectrum * np.conj(spectrum), n=nfft)[:len(frame)]
-    lo, hi = max(1, round(rate / 350)), min(len(frame), round(rate / 75))
-    if hi <= lo or correlation[0] <= 0:
-        return 0.0
-    lag = int(np.argmax(correlation[lo:hi]) + lo)
-    if correlation[lag] / correlation[0] < .27:
-        return 0.0
-    return float(rate / lag)
+def _voice_frames(samples: np.ndarray, rate: int, hop: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Measure 45 ms frames in bounded batches; retain measurements, not PCM."""
+    width = round(rate * .045)
+    lo, hi = max(2, round(rate / 450)), round(rate / 65)
+    nfft = 1 << (2 * width - 1).bit_length()
+    lags = np.arange(lo, hi + 1)
+    starts = np.arange(0, samples.size, hop)
+    levels = np.empty(starts.size)
+    pitches = np.zeros(starts.size)
+    periodicity = np.zeros(starts.size)
+    padded = np.pad(samples, (0, width - 1))
+    for begin in range(0, starts.size, 512):
+        end = min(begin + 512, starts.size)
+        offsets = starts[begin:end]
+        frames = padded[offsets[:, None] + np.arange(width)].astype(np.float64)
+        frames -= frames.mean(axis=1, keepdims=True)
+        levels[begin:end] = np.sqrt(np.mean(frames ** 2, axis=1))
+        spectrum = np.fft.rfft(frames, n=nfft)
+        corr = np.fft.irfft(abs(spectrum) ** 2, n=nfft)[:, lags]
+        power = np.pad(np.cumsum(frames ** 2, axis=1), ((0, 0), (1, 0)))
+        denom = np.sqrt(power[:, width - lags] * (power[:, -1:] - power[:, lags]))
+        corr = np.clip(corr / np.maximum(denom, 1e-16), -1, 1)
+        peaks = np.zeros(corr.shape, dtype=bool)
+        peaks[:, 1:-1] = (corr[:, 1:-1] > corr[:, :-2]) & (corr[:, 1:-1] >= corr[:, 2:])
+        values = np.where(peaks, corr, 0)
+        best = values.max(axis=1)
+        found = best >= .55
+        idx = np.argmax(peaks & (values >= np.maximum(.55, best[:, None] * .88)), axis=1)
+        periodicity[begin:end] = np.where(found, corr[np.arange(end - begin), idx], 0)
+        pitches[begin:end] = np.where(found, rate / lags[idx], 0)
+    return levels, pitches, periodicity
 
 
 def analyze_voice(samples: np.ndarray, *, rate: int = 8000, step: float = 2.0) -> list[AudioMoment]:
-    """Score delivery, not words; retains all speech, ums and silences."""
-    length = max(1, round(rate * step))
-    chunks = [samples[i:i + length] for i in range(0, len(samples), length)]
-    chunks = [c for c in chunks if c.size > rate // 4]
-    if not chunks:
-        raise ValueError("Microphone audio has no usable samples")
-    rms = np.array([float(np.sqrt(np.mean(np.square(c.astype(np.float64))))) for c in chunks])
-    pitches = np.array([_pitch(c[len(c)//3:], rate) for c in chunks])
-    median = max(.00001, float(np.median(rms[rms > .0001]))) if np.any(rms > .0001) else .00001
+    """Summarize the lavalier on its original clock without recognizing words."""
+    if not isfinite(step) or rate < 1000 or step < .02:
+        raise ValueError("Prosody requires at least 1000 Hz and a 20 ms step")
+    if samples.ndim != 1 or not samples.size or not np.all(np.isfinite(samples)):
+        raise ValueError("Microphone audio has no usable mono samples")
+    hop = max(1, round(rate * .02))
+    levels, pitches, confidence = _voice_frames(samples, rate, hop)
+    times = np.arange(levels.size) * hop / rate
+    db = 20 * np.log10(np.maximum(levels, 1e-8))
+    voiced = (pitches > 0) & (db > -110)
+    floor = float(np.percentile(db, 15))
+    quiet_threshold = max(-105., floor + 3)
+    # An entirely voiced passage does not provide a room-noise sample.
+    if np.any(voiced):
+        quiet_threshold = min(quiet_threshold, float(np.percentile(db[voiced], 15)) - 6)
+    # Energy envelope peaks are only a rhythm proxy, not syllable or word counts.
+    smooth = np.convolve(np.pad(db, (2, 2), mode="edge"), np.ones(5) / 5, mode="valid")
+    pulse_times = []
+    radius = max(1, round(.13 * rate / hop))
+    for index in np.flatnonzero((smooth[1:-1] > smooth[:-2]) & (smooth[1:-1] >= smooth[2:])) + 1:
+        region = slice(max(0, index - radius), min(db.size, index + radius + 1))
+        if (np.any(voiced[region]) and smooth[index] >= max(smooth[region])
+                and smooth[index] - min(smooth[region]) >= 4):
+            pulse_times.append(times[index])
+    pulses = np.asarray(pulse_times)
     moments: list[AudioMoment] = []
-    for i, level in enumerate(rms):
-        context = rms[max(0, i - 5):min(len(rms), i + 6)]
-        local_median = max(median * .3, float(np.median(context)))
-        energy = max(0.0, min(1.0, (level / local_median - .7) / 1.2))
-        change = 0.0 if i == 0 else min(1.0, abs(level - rms[i-1]) / local_median)
-        pitch_change = 0.0
-        if i and pitches[i] and pitches[i - 1]:
-            pitch_change = min(1.0, abs(pitches[i] - pitches[i - 1]) / 65.0)
-        emphasis = min(1.0, .45 * energy + .3 * change + .25 * pitch_change)
-        pause = level < max(.003, median * .13)
-        moments.append(AudioMoment(i * step, float(level), float(pitches[i]),
-                                   float(emphasis), bool(emphasis < .32), bool(pause)))
+    previous: float | None = None
+    for i in range(max(1, int(np.ceil((samples.size / rate) / step)))):
+        start, stop = i * step, min((i + 1) * step, samples.size / rate)
+        first, last = np.searchsorted(times, (start, stop))
+        first = min(first, times.size - 1)
+        last = max(first + 1, last)
+        region = slice(first, last)
+        local = slice(*np.searchsorted(times, (max(0., start - 10), stop + 10)))
+        mask = voiced[region]
+        local_voiced = db[local][voiced[local]]
+        ref = float(np.median(local_voiced)) if local_voiced.size else floor
+        absolute = db[region]
+        tones = pitches[region][mask]
+        vocal_db = absolute[mask]
+        fraction = float(np.mean(mask)) if mask.size else 0.
+        intensity = float(np.percentile(vocal_db, 90) - np.percentile(vocal_db, 10)) if tones.size else 0.
+        pitch_range = float(12 * np.log2(np.percentile(tones, 90) / np.percentile(tones, 10))) if tones.size else 0.
+        peak = float(np.percentile(vocal_db, 90)) if tones.size else None
+        rise = max(0., peak - ref) if peak is not None else 0.
+        score = min(1., .60 * min(1., rise / 12) +
+                    .25 * min(1., pitch_range / 7) + .15 * min(1., intensity / 12))
+        score *= min(1., fraction / .15)
+        release = min(1., max(0., previous - (peak if peak is not None else quiet_threshold)) / 18) if previous is not None else 0.
+        pause = fraction < .06 and np.percentile(absolute, 80) <= quiet_threshold
+        pulse_start, pulse_stop = np.searchsorted(pulses, (start, stop))
+        moments.append(AudioMoment(
+            start, float(np.sqrt(np.mean(levels[region] ** 2))),
+            float(np.median(tones)) if tones.size else 0., score,
+            fraction >= .25 and score < .32 and pitch_range < 2., bool(pause),
+            float(np.mean(confidence[region][mask])) if tones.size else 0., fraction,
+            pitch_range, intensity, float((pulse_stop - pulse_start) / (stop - start)),
+            release))
+        previous = peak
     return moments
 
 
