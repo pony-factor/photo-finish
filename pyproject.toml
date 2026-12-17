@@ -7,7 +7,7 @@ name = "photo-finish"
 version = "0.1.0"
 description = "Local, transcript-free multicamera directing for recorded presentations"
 requires-python = ">=3.10"
-dependencies = ["numpy>=1.26", "opencv-python-headless>=4.8"]
+dependencies = ["numpy>=1.26", "opencv-python-headless>=4.8,<5"]
 
 [project.scripts]
 photo-finish = "photo_finish.cli:main"
