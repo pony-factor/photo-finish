@@ -43,7 +43,7 @@ class IntegrationTests(unittest.TestCase):
             cli_plan = directory / "cli-plan.json"
             result = subprocess.run([
                 sys.executable, "-m", "photo_finish.cli", "plan", str(manifest),
-                "--explain-prosody", "-o", str(cli_plan),
+                "--explain-prosody", "--explain-motion", "-o", str(cli_plan),
             ], check=True, capture_output=True, text=True)
             report = next(json.loads(line) for line in result.stderr.splitlines()
                           if line.startswith('{"prosody":'))
@@ -51,6 +51,10 @@ class IntegrationTests(unittest.TestCase):
             self.assertEqual([row["time"] for row in moments], [0, 2, 4, 6, 8])
             self.assertAlmostEqual(moments[2]["pitch_hz"], 240, delta=8)
             self.assertGreater(moments[2]["confidence"], .9)
+            motion = next(json.loads(line)["motion"] for line in result.stderr.splitlines()
+                          if line.startswith('{"motion":'))
+            self.assertEqual([row["time"] for row in motion], [0, 2, 4, 6, 8])
+            self.assertTrue(all(not row["visual_emphasis"] for row in motion))
             self.assertTrue(cli_plan.is_file())
             project = load_project(manifest)
             offsets = synchronize(project)
