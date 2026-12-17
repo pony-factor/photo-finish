@@ -61,11 +61,14 @@ Choose a separate lavalier track, multi-select one or more camera recordings,
 and optionally add a recorded slides video. Select a camera to designate its
 role or enter an explicit clock offset when scratch audio cannot be synced.
 Analyze the recordings, review the sync output and proposed shots, and export
-to a **new** MP4. The export keeps the full microphone track with cleanup
-disabled (the MP4 still encodes it as AAC). Analysis and rendering run locally
+to a **new** MP4. **Preview shot…** shows a silent still from the primary source at
+the selected shot’s start, with timeline and source times. It shows the source
+picture, not the final crop, grade, overlays, or playback. Export retains the
+full microphone track with cleanup disabled (the MP4 still encodes it as AAC).
+Analysis and rendering run locally
 without blocking the window. Originals are not edited.
 
-This first desktop slice does not implement drag-and-drop, playback previews,
+The desktop studio does not yet implement drag-and-drop, motion playback,
 timeline editing, resuming/cancelling a job, or a signed standalone installer.
 Use **Save project copy…** to write a new local `.photo-finish.json` file
 containing the source list and, after analysis, the editable cut plan. Open
