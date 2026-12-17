@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from bisect import bisect_right
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 import json
 import math
 from pathlib import Path
@@ -30,13 +30,14 @@ class EditPlan:
     offsets: dict[str, float]
     roles: dict[str, str]
     shots: list[Shot]
+    time_scales: dict[str, float] = field(default_factory=dict)
 
     @classmethod
     def load(cls, filename: str | Path) -> "EditPlan":
         """Load a user-editable cut plan for re-rendering."""
         data = json.loads(Path(filename).read_text(encoding="utf-8"))
         fields = {"duration", "audio", "main_camera", "offsets", "roles", "shots"}
-        if not isinstance(data, dict) or set(data) != fields:
+        if not isinstance(data, dict) or not fields <= data.keys() <= fields | {"time_scales"}:
             raise ValueError("Edit plan is missing required fields or uses an unknown schema")
         if not isinstance(data["shots"], list):
             raise ValueError("Edit plan shots must be an array")
@@ -45,7 +46,7 @@ class EditPlan:
         except TypeError as exc:
             raise ValueError("Each edit plan shot must use the documented fields") from exc
         plan = cls(data["duration"], data["audio"], data["main_camera"],
-                   data["offsets"], data["roles"], shots)
+                   data["offsets"], data["roles"], shots, data.get("time_scales", {}))
         plan.validate_structure()
         return plan
 
@@ -64,6 +65,10 @@ class EditPlan:
                 or any(not isinstance(name, str) or not name.strip() or not _finite(offset)
                        for name, offset in self.offsets.items())):
             raise ValueError("Edit plan requires finite numeric offsets for all sources")
+        if (not isinstance(self.time_scales, dict) or not self.time_scales.keys() <= self.roles.keys()
+                or any(not _finite(scale) or not 0.995 <= scale <= 1.005
+                       for scale in self.time_scales.values())):
+            raise ValueError("Invalid camera clock scale in edit plan")
         for shot in self.shots:
             if shot.source not in self.offsets or (
                     shot.kind == "slides" and shot.source in self.roles) or (
@@ -88,7 +93,7 @@ class EditPlan:
             raise ValueError("Edit plan duration must preserve the complete microphone recording")
         lengths = {name: stream_duration(source.path, "video") for name, source in sources.items()}
         for shot in self.shots:
-            if not _source_available(sources[shot.source], self.offsets, lengths, shot.start, shot.end):
+            if not _source_available(sources[shot.source], self.offsets, lengths, shot.start, shot.end, self.time_scales):
                 raise ValueError(f"{shot.source}: video does not cover {shot.start:g}–{shot.end:g}s")
 
     def save(self, filename: str | Path) -> None:
@@ -98,6 +103,7 @@ class EditPlan:
             "main_camera": self.main_camera,
             "offsets": self.offsets,
             "roles": self.roles,
+            "time_scales": self.time_scales,
             "shots": [asdict(shot) for shot in self.shots],
         }
         Path(filename).write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
@@ -125,12 +131,14 @@ def camera_roles(project: Project, main: str,
 
 
 def _source_available(source: Source, offsets: dict[str, float],
-                      lengths: dict[str, float], start: float, end: float) -> bool:
+                      lengths: dict[str, float], start: float, end: float,
+                      time_scales: dict[str, float]) -> bool:
     offset = offsets[source.name]
-    tail = offset + lengths[source.name]
+    scale = time_scales.get(source.name, 1.0)
+    tail = offset + lengths[source.name] * scale
     return ((start >= offset or _same_time(start, offset))
             and (end <= tail or _same_time(end, tail))
-            and not any(start < offset + right - 1e-6 and end > offset + left + 1e-6
+            and not any(start < offset + right * scale - 1e-6 and end > offset + left * scale + 1e-6
                         for left, right in source.unavailable))
 
 
@@ -163,6 +171,7 @@ def validate_shots(shots: list[Shot], end: float) -> None:
 
 
 def make_plan(project: Project, offsets: dict[str, float], *,
+              time_scales: dict[str, float] | None = None,
               step: float = 2.0, min_shot: float = 4.0, side_max: float = 12.0,
               on_progress: Callable[[str], None] | None = None) -> EditPlan:
     """Use the main angle for emphasis/movement and side angles for steady delivery.
@@ -172,6 +181,7 @@ def make_plan(project: Project, offsets: dict[str, float], *,
     """
     if step <= 0 or min_shot <= 0 or side_max < min_shot:
         raise ValueError("Invalid cut timing parameters")
+    scales = {c.name: c.time_scale for c in project.cameras} if time_scales is None else time_scales
     end = stream_duration(project.audio, "audio")
     lengths = {camera.name: stream_duration(camera.path, "video") for camera in project.cameras}
     if project.slides:
@@ -182,7 +192,7 @@ def make_plan(project: Project, offsets: dict[str, float], *,
             on_progress("Classifying cameras from their opening frames")
         initial: dict[str, list[VisualMoment]] = {}
         for camera in project.cameras:
-            frames = [sampler.snapshot(camera.path, t - offsets[camera.name])
+            frames = [sampler.snapshot(camera.path, (t - offsets[camera.name]) / scales.get(camera.name, 1.0))
                       for t in (2.0, 4.0, 6.0)]
             initial[camera.name] = [frame for frame in frames if frame is not None]
         main = choose_main(project.cameras, initial)
@@ -214,20 +224,21 @@ def make_plan(project: Project, offsets: dict[str, float], *,
         for source in sources.values():
             offset = time_offsets[source.name]
             edits = (0, lengths[source.name], *(point for span in source.unavailable for point in span))
-            cuts.update(offset + point for point in edits if 0 < offset + point < end)
+            scale = scales.get(source.name, 1.0)
+            cuts.update(offset + point * scale for point in edits if 0 < offset + point * scale < end)
         points = sorted(cuts)
         for t, limit in zip(points, points[1:]):
             index = max(0, bisect_right(sample_times, t) - 1)
             moment = moments[index] if moments else AudioMoment(t, 0, 0, 0, True, True)
             available = [cam for cam in project.cameras
-                         if _source_available(cam, time_offsets, lengths, t, limit)]
+                         if _source_available(cam, time_offsets, lengths, t, limit, scales)]
             if not available:
                 raise ValueError(
                     f"No camera footage covers {t:.1f}–{limit:.1f}s of lavalier audio. "
                     "Add a covering camera or correct synchronization offsets."
                 )
             # Look only at relevant, sparse frames; none of the speech is decoded as text.
-            views = {cam.name: sampler.snapshot(cam.path, t - offsets[cam.name] + .2)
+            views = {cam.name: sampler.snapshot(cam.path, (t - offsets[cam.name] + min(.2, (limit - t) / 2)) / scales.get(cam.name, 1.0))
                      for cam in available}
             main_choice = main if main in views else max(
                 available, key=lambda c: views[c.name].quality if views[c.name] else 0
@@ -246,7 +257,7 @@ def make_plan(project: Project, offsets: dict[str, float], *,
 
             other = max(candidates, key=desirability).name if candidates else main_choice
             slides_active = False
-            if project.slides and _source_available(project.slides, time_offsets, lengths, t, limit):
+            if project.slides and _source_available(project.slides, time_offsets, lengths, t, limit, scales):
                 if t >= step and sampler.slide_changed(project.slides, t, t - step):
                     slide_until = t + 8.0
                 slides_active = t < slide_until and not expressive
@@ -265,16 +276,16 @@ def make_plan(project: Project, offsets: dict[str, float], *,
             if active is None:
                 active, start = target, t
             elif target != active:
-                if t - start < min_shot and _source_available(sources[active], time_offsets, lengths, t, limit):
+                if t - start < min_shot and _source_available(sources[active], time_offsets, lengths, t, limit, scales):
                     continue
                 append(t)
                 last_seen[active] = t
                 start, active = t, target
-            if not _source_available(sources[active], time_offsets, lengths, t, limit):
+            if not _source_available(sources[active], time_offsets, lengths, t, limit, scales):
                 append(t)
                 last_seen[active] = t
                 start, active = t, main_choice
 
         append(end)
     validate_shots(shots, end)
-    return EditPlan(end, str(project.audio), main, time_offsets, roles, shots)
+    return EditPlan(end, str(project.audio), main, time_offsets, roles, shots, scales)

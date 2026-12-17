@@ -20,6 +20,7 @@ class Source:
     offset_seconds: float | None = None
     unavailable: tuple[tuple[float, float], ...] = ()
     label: str | None = None
+    time_scale: float = 1.0
 
 
 @dataclass(frozen=True)
@@ -61,7 +62,12 @@ def _source(item: object, base: Path, index: int, *, slides: bool = False) -> So
     label = item.get("label", name)
     if not isinstance(label, str) or not label.strip():
         raise ValueError(f"{name}: label must be a nonempty string")
-    return Source(name, path, role, offset, tuple(unavailable), label)
+    scale = item.get("time_scale", 1)
+    if type(scale) not in (int, float) or not 0.995 <= scale <= 1.005:
+        raise ValueError(f"{name}: time_scale must be a number between 0.995 and 1.005")
+    if scale != 1 and (offset is None or slides):
+        raise ValueError(f"{name}: manual time_scale requires a camera with offset_seconds")
+    return Source(name, path, role, offset, tuple(unavailable), label, scale)
 
 
 def load_project(manifest: str | Path) -> Project:
