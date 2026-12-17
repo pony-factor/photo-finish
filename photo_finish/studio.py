@@ -12,6 +12,8 @@ from threading import Thread
 import tkinter as tk
 from tkinter import filedialog, messagebox, simpledialog, ttk
 
+from .studio_project import load_document, save_document
+
 
 def manifest(audio, cameras, slides=None):
     """Serialize local sources without opening or modifying the originals."""
@@ -36,6 +38,7 @@ class Studio:
         self.events = Queue(maxsize=256)
         self.busy = self.ready = False
         self.controls = []
+        self.source_labels = {}
         root.title("Photo Finish Studio")
         root.geometry("800x620")
         root.minsize(570, 475)
@@ -81,6 +84,12 @@ class Studio:
         self.log.configure(yscrollcommand=bar.set)
         bar.pack(side="right", fill="y")
         self.log.pack(side="left", fill="both", expand=True)
+        files = ttk.Frame(frame)
+        files.pack(fill="x", pady=(5, 0))
+        self.open_button = self.button(files, "Open project…", self.open)
+        self.open_button.pack(side="left")
+        self.save_button = self.button(files, "Save project copy…", self.save)
+        self.save_button.pack(side="left", padx=5)
         self.refresh_buttons()
 
     def button(self, parent, name, callback):
@@ -92,6 +101,7 @@ class Studio:
         row = ttk.Frame(parent)
         row.pack(fill="x", pady=2)
         display = tk.StringVar(value=empty)
+        self.source_labels[field] = display
 
         def select():
             path = filedialog.askopenfilename(parent=self.root, title=f"Choose {label.lower()}")
@@ -116,6 +126,7 @@ class Studio:
             button.configure(state="disabled" if self.busy else "normal")
         if not self.audio or not self.cameras:
             self.analyze_button.configure(state="disabled")
+            self.save_button.configure(state="disabled")
         if not self.ready:
             self.export_button.configure(state="disabled")
 
@@ -124,12 +135,13 @@ class Studio:
         self.status.set("Sources changed. Analyze to prepare a new cut plan.")
         self.refresh_buttons()
 
-    def update_grid(self):
+    def update_grid(self, *, invalidate=True):
         self.grid.delete(*self.grid.get_children())
         for index, (path, (role, offset)) in enumerate(self.cameras.items()):
             self.grid.insert("", "end", iid=str(index), values=(
                 path.name, role, "Automatic" if offset is None else f"{offset:+g} s"))
-        self.invalidate()
+        if invalidate:
+            self.invalidate()
 
     def add_cameras(self):
         files = filedialog.askopenfilenames(parent=self.root, title="Choose one or more cameras")
@@ -268,6 +280,60 @@ class Studio:
             self.ready = False
             self.status.set("Cut plan could not be read. Analyze again.")
             self.append(f"{exc}\n")
+
+    def save(self):
+        if self.busy:
+            return
+        filename = filedialog.asksaveasfilename(
+            parent=self.root, title="Save a new Photo Finish project copy",
+            defaultextension=".photo-finish.json", filetypes=[("Photo Finish project", "*.photo-finish.json")])
+        if not filename:
+            return
+        try:
+            plan = json.loads(self.plan.read_text(encoding="utf-8")) if self.ready else None
+            save_document(Path(filename), manifest(self.audio, self.cameras, self.slides), plan)
+        except (OSError, ValueError, KeyError, RecursionError) as exc:
+            messagebox.showerror("Project could not be saved", str(exc), parent=self.root)
+        else:
+            self.status.set("Saved a project copy; the source media were not copied.")
+
+    def open(self):
+        if self.busy:
+            return
+        filename = filedialog.askopenfilename(
+            parent=self.root, title="Open a Photo Finish project",
+            filetypes=[("Photo Finish project", "*.photo-finish.json"), ("JSON files", "*.json")])
+        if not filename:
+            return
+        try:
+            audio, cameras, slides, plan = load_document(Path(filename))
+        except (OSError, ValueError, KeyError, TypeError, OverflowError, RuntimeError) as exc:
+            messagebox.showerror("Project could not be opened", str(exc), parent=self.root)
+            return
+        if self.audio or self.cameras or self.slides:
+            if not messagebox.askyesno("Replace current session?",
+                                       "Open the saved copy and replace the current session?",
+                                       parent=self.root):
+                return
+        self.audio, self.cameras, self.slides = audio, cameras, slides
+        self.source_labels["audio"].set(audio.name)
+        self.source_labels["slides"].set(slides.name if slides else "Optional: none")
+        self.update_grid(invalidate=False)
+        self.ready = False
+        self.append(f"\n--- Opened {Path(filename).name} ---\n")
+        try:
+            self.project.write_text(json.dumps(manifest(audio, cameras, slides)), encoding="utf-8")
+            if plan is not None:
+                self.plan.write_text(json.dumps(plan), encoding="utf-8")
+                self.ready = True
+                self.status.set("Saved plan opened. Review it below, then export.")
+                self.review()
+            else:
+                self.status.set("Project opened. Analyze to prepare a cut plan.")
+        except (OSError, ValueError) as exc:
+            self.status.set("Project opened, but the plan could not be staged. Analyze again.")
+            self.append(f"{exc}\n")
+        self.refresh_buttons()
 
     def close(self):
         if self.busy:

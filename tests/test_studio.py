@@ -15,6 +15,7 @@ else:
     tk = pytest.importorskip("tkinter")
 from photo_finish.project import stream_duration
 from photo_finish.studio import Studio, manifest
+from photo_finish.studio_project import load_document, save_document
 
 
 def test_manifest_keeps_optional_slides_and_unbounded_cameras(tmp_path):
@@ -27,6 +28,30 @@ def test_manifest_keeps_optional_slides_and_unbounded_cameras(tmp_path):
     assert "slides" not in bare
     assert bare["cameras"][0]["offset_seconds"] is None
     assert manifest(audio, cameras, tmp_path / "slides.mp4")["slides"]["path"].endswith("slides.mp4")
+
+
+def test_project_copy_moves_with_sources_and_refuses_overwrite(tmp_path):
+    folder = tmp_path / "seminar"
+    folder.mkdir()
+    audio, camera = folder / "Lav.wav", folder / "Wide.mp4"
+    audio.write_bytes(b"lav")
+    camera.write_bytes(b"video")
+    doc = folder / "project.photo-finish.json"
+    project = manifest(audio, {camera: ("wide", -0.25)})
+    save_document(doc, project, None)
+    before = doc.read_bytes()
+    with pytest.raises(FileExistsError):
+        save_document(doc, project, None)
+    with pytest.raises(FileExistsError):
+        save_document(camera, project, None)
+    assert doc.read_bytes() == before and camera.read_bytes() == b"video"
+    assert str(folder).encode() not in before
+    moved = folder.rename(tmp_path / "moved")
+    opened = load_document(moved / doc.name)
+    assert opened == (moved / audio.name, {moved / camera.name: ("wide", -0.25)}, None, None)
+    (moved / camera.name).unlink()
+    with pytest.raises(ValueError, match="could not be found"):
+        load_document(moved / doc.name)
 
 
 @pytest.mark.skipif(not (shutil.which("ffmpeg") and shutil.which("ffprobe")), reason="FFmpeg required")
@@ -80,6 +105,32 @@ def test_native_import_analyze_review_export(tmp_path, camera_count, with_slides
         assert "Continuous microphone: 4.00 seconds" in wait()
         assert ("slides" in json.loads(app.project.read_text())) == with_slides
         assert app.ready, app.log.get("1.0", "end")
+        project_doc = tmp_path / "My project.photo-finish.json"
+        with patch("tkinter.filedialog.asksaveasfilename", return_value=str(project_doc)):
+            app.save_button.invoke()
+        saved = json.loads(project_doc.read_text())
+        assert saved["plan"]["duration"] == 4.0 and saved["plan"]["audio"] == lav.name
+        # Simulate an editor's malformed shortened picture plan. Failed open
+        # leaves the existing analyzed session intact.
+        shortened = tmp_path / "bad.photo-finish.json"
+        saved["plan"]["shots"][-1]["end"] = 3.5
+        shortened.write_text(json.dumps(saved))
+        with (patch("tkinter.filedialog.askopenfilename", return_value=str(shortened)),
+              patch("tkinter.messagebox.showerror") as report):
+            app.open_button.invoke()
+        report.assert_called_once()
+        assert app.ready
+        workspace = tmp_path / "reopened-session"
+        workspace.mkdir()
+        root.destroy()
+        root = tk.Tk()
+        app = Studio(root, workspace)
+        with patch("tkinter.filedialog.askopenfilename", return_value=str(project_doc)):
+            app.open_button.invoke()
+        assert app.ready and not app.busy
+        assert len(app.grid.get_children()) == camera_count
+        assert "Saved plan opened" in app.status.get()
+        assert "Continuous microphone: 4.00 seconds" in app.log.get("1.0", "end")
         with patch("tkinter.filedialog.asksaveasfilename", return_value=str(names[0])):
             app.export_button.invoke()
         assert "Refusing to overwrite a source recording" in wait()

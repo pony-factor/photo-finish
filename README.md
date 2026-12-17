@@ -67,8 +67,14 @@ without blocking the window. Originals are not edited.
 
 This first desktop slice does not implement drag-and-drop, playback previews,
 timeline editing, resuming/cancelling a job, or a signed standalone installer.
-The source list and cut plan are session-only; the CLI remains available for
-durable manifests, saved/editable plans, and advanced controls.
+Use **Save project copy…** to write a new local `.photo-finish.json` file
+containing the source list and, after analysis, the editable cut plan. Open
+it later to review and export without re-analyzing. Keep the source recordings
+where they are, or move the file and media together with the same relative
+layout. The project doesn't copy media or overwrite an existing file.
+Changes to inputs invalidate the restored plan; changes to the picture plan in
+JSON do not bypass the renderer's original timeline and lavalier checks.
+The CLI remains available for advanced editing and render controls.
 
 ## Manifest example
 
