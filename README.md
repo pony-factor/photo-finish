@@ -163,3 +163,12 @@ Peaks are an energy-envelope measure, not words or syllables. The detector runs
 offline and never transcribes or edits the recording. Music, interfering voices,
 and some noisy inputs can produce misleading features; the scores are not a
 guarantee of editorial quality.
+
+
+To inspect visual evidence, add `--explain-motion` to `photo-finish plan`.
+The JSON report gives the sampled timeline time, camera, motion score,
+tracking confidence, and whether visual evidence raised front-camera priority.
+Motion is estimated around a detected face after compensating for consistent
+background motion. If tracking is unreliable or the frame is too tightly
+cropped, the director falls back to its audio and shot-timing rules. This is
+not pose estimation or hand-gesture recognition.

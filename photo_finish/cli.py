@@ -33,6 +33,8 @@ def main(argv: list[str] | None = None) -> int:
 
     plan_cmd.add_argument("--explain-prosody", action="store_true", help="Report local acoustic features as JSON to stderr")
 
+    plan_cmd.add_argument("--explain-motion", action="store_true", help="Report sampled presenter motion as JSON to stderr")
+
     render_cmd = actions.add_parser("render", help="Build an MP4 without removing or transcribing speech")
     render_cmd.add_argument("project", type=Path)
     render_cmd.add_argument("-o", "--output", type=Path, required=True)
@@ -83,7 +85,9 @@ def main(argv: list[str] | None = None) -> int:
                              on_prosody=(lambda moments: print(json.dumps({
                                  "prosody": [asdict(moment) for moment in moments]
                              }, allow_nan=False), file=sys.stderr))
-                             if getattr(args, "explain_prosody", False) else None)
+                             if getattr(args, "explain_prosody", False) else None,
+                             on_motion=(lambda trace: print(json.dumps({"motion": trace}), file=sys.stderr))
+                             if getattr(args, "explain_motion", False) else None)
         if args.action == "plan":
             plan.save(args.output)
             print(f"Plan: {args.output} ({len(plan.shots)} shots)")

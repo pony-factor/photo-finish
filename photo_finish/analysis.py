@@ -135,11 +135,77 @@ class VisualMoment:
     movement: float
     brightness: float
     view: str = "unknown"
+    movement_confidence: float = 0.0
 
     @property
     def quality(self) -> float:
         return (.32 * self.sharpness + .27 * self.center_score
                 + .26 * float(self.face_visible) + .15 * self.brightness)
+
+
+def presenter_motion(before: np.ndarray, after: np.ndarray,
+                     face: tuple[int, int, int, int]) -> tuple[float, float]:
+    """Estimate localized upper-body movement after compensating camera motion.
+
+    This is a geometric signal, not a hand or pose classifier. Return no
+    evidence if the frame is tightly cropped or tracking cannot separate the
+    presenter region from a stable background.
+    """
+    height, width = before.shape
+    x, y, fw, fh = face
+    left = max(0, x - fw)
+    right = min(width, x + 2 * fw)
+    top = max(0, y - fh // 3)
+    bottom = min(height, y + 4 * fh)
+    if bottom - y < 2 * fh or right - left < 2 * fw:
+        return 0., 0.
+    foreground = np.zeros(before.shape, dtype=np.uint8)
+    foreground[top:bottom, left:right] = 255
+    # Leave a buffer so points close to the presenter do not calibrate the camera.
+    background = 255 - cv2.dilate(foreground, np.ones((21, 21), dtype=np.uint8))
+
+    def tracks(mask: np.ndarray, count: int) -> tuple[np.ndarray, np.ndarray]:
+        first = cv2.goodFeaturesToTrack(before, count, .012, 5, mask=mask)
+        if first is None:
+            return np.empty((0, 2)), np.empty((0, 2))
+        last, forward, _ = cv2.calcOpticalFlowPyrLK(before, after, first, None)
+        if last is None:
+            return np.empty((0, 2)), np.empty((0, 2))
+        back, backward, _ = cv2.calcOpticalFlowPyrLK(after, before, last, None)
+        if back is None:
+            return np.empty((0, 2)), np.empty((0, 2))
+        valid = ((forward[:, 0] == 1) & (backward[:, 0] == 1)
+                 & (np.linalg.norm(first[:, 0] - back[:, 0], axis=1) < 1.4))
+        return first[valid, 0], last[valid, 0]
+
+    bg0, bg1 = tracks(background, 100)
+    if len(bg0) < 12:
+        return 0., 0.
+    transform, inliers = cv2.estimateAffinePartial2D(
+        bg0, bg1, method=cv2.RANSAC, ransacReprojThreshold=2.)
+    if transform is None or inliers is None:
+        return 0., 0.
+    stable = bg0[inliers[:, 0] == 1]
+    if len(stable) < 12 or len(stable) < .6 * len(bg0):
+        return 0., 0.
+    # One small stationary patch is not enough to estimate global camera motion.
+    spans = np.ptp(stable, axis=0)
+    if spans[0] < width * .35 or spans[1] < height * .35:
+        return 0., 0.
+    subject0, subject1 = tracks(foreground, 80)
+    if len(subject0) < 8:
+        return 0., 0.
+    predicted = cv2.transform(subject0[None, :, :], transform)[0]
+    residual = np.linalg.norm(subject1 - predicted, axis=1)
+    threshold = max(2., fw * .06)
+    support = float(np.mean(residual > threshold))
+    if np.count_nonzero(residual > threshold) < 5 or support < .14:
+        return 0., float(min(1., len(subject0) / 24, len(stable) / 30))
+    magnitude = float(np.percentile(residual, 90)) / fw
+    score = min(1., magnitude / .24) * min(1., support / .25)
+    confidence = min(1., len(subject0) / 24, len(stable) / 30,
+                     len(stable) / len(bg0) / .8)
+    return score, float(confidence)
 
 
 class VisualSampler:
@@ -212,14 +278,14 @@ class VisualSampler:
             centered = max(0.0, 1 - abs(cx - .5) * 1.65 - abs(cy - .45) * .7)
         sharpness = min(1.0, float(cv2.Laplacian(gray, cv2.CV_64F).var()) / 150)
         brightness = min(1.0, float(np.mean(gray)) / 90)
-        previous = self.frame(path, max(0, second - .5))
-        movement = 0.0
-        if previous is not None and previous.shape == image.shape:
-            a = cv2.GaussianBlur(cv2.cvtColor(previous, cv2.COLOR_BGR2GRAY), (7, 7), 0)
-            b = cv2.GaussianBlur(gray, (7, 7), 0)
-            movement = min(1.0, float(np.mean(cv2.absdiff(a, b))) / 18)
+        movement = confidence = 0.
+        if face is not None and second >= .15:
+            previous = self.frame(path, max(0, second - .5))
+            if previous is not None and previous.shape == image.shape:
+                movement, confidence = presenter_motion(
+                    cv2.cvtColor(previous, cv2.COLOR_BGR2GRAY), gray, tuple(map(int, face)))
         return VisualMoment(face is not None, face_fraction, centered,
-                            sharpness, movement, brightness, view)
+                            sharpness, movement, brightness, view, confidence)
 
     def slide_changed(self, slide: Source, current: float, previous: float) -> bool:
         offset = slide.offset_seconds or 0.0

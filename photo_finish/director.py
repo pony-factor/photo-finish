@@ -190,7 +190,8 @@ def make_plan(project: Project, offsets: dict[str, float], *,
               step: float = 2.0, min_shot: float = 4.0, side_max: float = 12.0,
               on_progress: Callable[[str], None] | None = None,
               on_roles: Callable[[dict[str, dict]], None] | None = None,
-              on_prosody: Callable[[list[AudioMoment]], None] | None = None) -> EditPlan:
+              on_prosody: Callable[[list[AudioMoment]], None] | None = None,
+              on_motion: Callable[[list[dict]], None] | None = None) -> EditPlan:
     """Use the main angle for emphasis/movement and side angles for steady delivery.
 
     Preserve every millisecond of the separate microphone recording. Visual-only
@@ -235,6 +236,7 @@ def make_plan(project: Project, offsets: dict[str, float], *,
         steady_for = 0.0
         slide_until = -1.0
         last_seen: dict[str, float] = {}
+        motion_trace: list[dict] = []
 
         def append(until: float) -> None:
             if active is not None and until > start:
@@ -268,8 +270,14 @@ def make_plan(project: Project, offsets: dict[str, float], *,
             main_choice = main if main in views else max(
                 available, key=lambda c: views[c.name].quality if views[c.name] else 0
             ).name
-            motion = views[main_choice].movement if views[main_choice] else 0.0
-            expressive = moment.emphasis >= .48 or motion >= .64
+            signal = views[main_choice]
+            motion = signal.movement if signal else 0.
+            confidence = signal.movement_confidence if signal else 0.
+            visual_emphasis = motion >= .64 and confidence >= .55
+            if on_motion:
+                motion_trace.append({"time": t, "camera": main_choice, "score": motion,
+                                     "confidence": confidence, "visual_emphasis": visual_emphasis})
+            expressive = moment.emphasis >= .48 or visual_emphasis
             steady_for = steady_for + (limit - t) if moment.steady and not expressive else 0.
 
             candidates = [c for c in available if c.name != main_choice]
@@ -312,5 +320,7 @@ def make_plan(project: Project, offsets: dict[str, float], *,
                 start, active = t, main_choice
 
         append(end)
+    if on_motion:
+        on_motion(motion_trace)
     validate_shots(shots, end)
     return EditPlan(end, str(project.audio), main, time_offsets, roles, shots, scales)
