@@ -20,6 +20,7 @@ class Shot:
     source: str
     kind: str
     gentle_pan: bool = False
+    reason: str | None = None
 
 
 @dataclass
@@ -176,7 +177,8 @@ def validate_shots(shots: list[Shot], end: float) -> None:
             raise ValueError("Edit contains an invalid or nonpositive shot")
         if (not isinstance(shot.source, str) or not shot.source.strip()
                 or not isinstance(shot.kind, str) or shot.kind not in ROLES - {"auto"} | {"slides"}
-                or type(shot.gentle_pan) is not bool):
+                or type(shot.gentle_pan) is not bool
+                or (shot.reason is not None and not isinstance(shot.reason, str))):
             raise ValueError("Edit contains an invalid shot source, role or pan")
     if not shots or shots[0].start != 0 or not _same_time(shots[-1].end, end):
         raise ValueError("Edit would omit part of the microphone recording")
@@ -237,12 +239,14 @@ def make_plan(project: Project, offsets: dict[str, float], *,
         slide_until = -1.0
         last_seen: dict[str, float] = {}
         motion_trace: list[dict] = []
+        reason = "opening_main"
+        future_main: dict[int, VisualMoment | None] = {}
 
         def append(until: float) -> None:
             if active is not None and until > start:
                 kind = "slides" if project.slides and active == project.slides.name else roles[active]
                 shots.append(Shot(start, until, active,
-                                  kind, kind in {"side", "closeup"}))
+                                  kind, kind in {"side", "closeup"}, reason))
 
         if on_progress:
             on_progress("Planning cuts from prosody, gestures and visual composition")
@@ -254,7 +258,7 @@ def make_plan(project: Project, offsets: dict[str, float], *,
             scale = scales.get(source.name, 1.0)
             cuts.update(offset + point * scale for point in edits if 0 < offset + point * scale < end)
         points = sorted(cuts)
-        for t, limit in zip(points, points[1:]):
+        for position, (t, limit) in enumerate(zip(points, points[1:])):
             index = max(0, bisect_right(sample_times, t) - 1)
             moment = moments[index] if moments else AudioMoment(t, 0, 0, 0, True, True)
             available = [cam for cam in project.cameras
@@ -265,8 +269,12 @@ def make_plan(project: Project, offsets: dict[str, float], *,
                     "Add a covering camera or correct synchronization offsets."
                 )
             # Look only at relevant, sparse frames; none of the speech is decoded as text.
-            views = {cam.name: sampler.snapshot(cam.path, (t - offsets[cam.name] + min(.2, (limit - t) / 2)) / scales.get(cam.name, 1.0))
-                     for cam in available}
+            def sample(cam: Source, left: float, right: float) -> VisualMoment | None:
+                return sampler.snapshot(cam.path, (left - offsets[cam.name] + min(.2, (right - left) / 2))
+                                        / scales.get(cam.name, 1.0))
+
+            views = {cam.name: (future_main.pop(position) if cam.name == main and position in future_main
+                                else sample(cam, t, limit)) for cam in available}
             main_choice = main if main in views else max(
                 available, key=lambda c: views[c.name].quality if views[c.name] else 0
             ).name
@@ -278,6 +286,24 @@ def make_plan(project: Project, offsets: dict[str, float], *,
                 motion_trace.append({"time": t, "camera": main_choice, "score": motion,
                                      "confidence": confidence, "visual_emphasis": visual_emphasis})
             expressive = moment.emphasis >= .48 or visual_emphasis
+            upcoming = None
+            for future in range(position + 1, min(position + 3, len(points) - 1)):
+                left, right = points[future:future + 2]
+                if left - t > 4.0:
+                    break
+                upcoming_audio = moments[max(0, bisect_right(sample_times, left) - 1)] if moments else None
+                primary = sources[main]
+                if _source_available(primary, time_offsets, lengths, left, right, scales):
+                    if future not in future_main:
+                        future_main[future] = sample(primary, left, right)
+                    frame = future_main[future]
+                    upcoming_visual = frame and frame.movement >= .64 and frame.movement_confidence >= .55
+                else:
+                    upcoming_visual = False
+                if (upcoming_audio and upcoming_audio.emphasis >= .48) or upcoming_visual:
+                    upcoming = left
+                    break
+            prefer_main = expressive or upcoming is not None
             steady_for = steady_for + (limit - t) if moment.steady and not expressive else 0.
 
             candidates = [c for c in available if c.name != main_choice]
@@ -293,31 +319,41 @@ def make_plan(project: Project, offsets: dict[str, float], *,
             if project.slides and _source_available(project.slides, time_offsets, lengths, t, limit, scales):
                 if t >= step and sampler.slide_changed(project.slides, t, t - step):
                     slide_until = t + 8.0
-                slides_active = t < slide_until and not expressive
+                slides_active = t < slide_until and not prefer_main
 
             target = main_choice
+            target_reason = ("current_emphasis" if expressive else "upcoming_emphasis" if upcoming is not None
+                             else "opening_main" if active is None else "main_default")
             if slides_active:
                 target = project.slides.name
+                target_reason = "slide_change"
             elif active and active != main_choice and active != (project.slides.name if project.slides else None):
-                if expressive or t - start >= side_max:
+                if prefer_main or t - start >= side_max:
                     target = main_choice
+                    if not prefer_main:
+                        target_reason = "alternate_dwell_limit"
                 else:
                     target = active
-            elif steady_for >= 8.0 and candidates and not expressive:
+            elif steady_for >= 8.0 and candidates and not prefer_main:
                 target = other
+                target_reason = "steady_alternate"
 
+            if active is not None and not _source_available(sources[active], time_offsets, lengths, t, limit, scales):
+                if not _source_available(sources[target], time_offsets, lengths, t, limit, scales):
+                    target = main_choice
+                target_reason = "coverage_fallback"
             if active is None:
-                active, start = target, t
+                active, start, reason = target, t, target_reason
             elif target != active:
                 if t - start < min_shot and _source_available(sources[active], time_offsets, lengths, t, limit, scales):
                     continue
                 append(t)
                 last_seen[active] = t
-                start, active = t, target
+                start, active, reason = t, target, target_reason
             if not _source_available(sources[active], time_offsets, lengths, t, limit, scales):
                 append(t)
                 last_seen[active] = t
-                start, active = t, main_choice
+                start, active, reason = t, main_choice, "coverage_fallback"
 
         append(end)
     if on_motion:

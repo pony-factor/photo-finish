@@ -36,7 +36,8 @@ class DirectorTests(unittest.TestCase):
 
         plan, trace = edit(.9)
         self.assertTrue(next(r for r in trace if r["time"] == 12)["visual_emphasis"])
-        self.assertEqual([(s.start, s.source) for s in plan.shots], [(0, "front"), (6, "side"), (12, "front")])
+        self.assertEqual([(s.start, s.source) for s in plan.shots], [(0, "front"), (6, "side"), (10, "front")])
+        self.assertEqual(plan.shots[-1].reason, "upcoming_emphasis")
         self.assertEqual(plan.duration, 20.)
         uncertain, trace = edit(.2)
         self.assertFalse(next(r for r in trace if r["time"] == 12)["visual_emphasis"])
