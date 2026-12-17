@@ -146,3 +146,5 @@ Add `--verify-decode` to the inspect command for a full local decode check of th
 Automatic synchronization compares short scratch-audio windows across each recording and reports the estimated offset, drift in milliseconds per hour, match confidence, and number of usable windows. It warns and uses offset-only alignment if the matches do not span enough time to measure drift. Conflicting reliable matches require manual correction rather than guessing through a recording interruption. Silence and repeated audio are not reliable sync references. No speech recognition runs.
 
 For a camera without usable scratch audio, set `offset_seconds` from a known visual cue. With two known points, also set `time_scale` to the elapsed microphone time divided by the elapsed camera time, between 0.995 and 1.005. The edit plan stores each camera's separate time map. Only camera video is retimed; the microphone track remains continuous and unchanged by synchronization.
+
+License: [GNU AGPL v3](LICENSE). See [third-party provenance](docs/THIRD-PARTY.md) and [contribution and build instructions](CONTRIBUTING.md).
