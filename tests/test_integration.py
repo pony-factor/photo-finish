@@ -1,5 +1,6 @@
 """End-to-end FFmpeg smoke test using synthetic data, not a speech transcript."""
 import json
+import sys
 from pathlib import Path
 import shutil
 import subprocess
@@ -39,6 +40,18 @@ class IntegrationTests(unittest.TestCase):
                      "role": "side", "offset_seconds": 0},
                 ]
             }))
+            cli_plan = directory / "cli-plan.json"
+            result = subprocess.run([
+                sys.executable, "-m", "photo_finish.cli", "plan", str(manifest),
+                "--explain-prosody", "-o", str(cli_plan),
+            ], check=True, capture_output=True, text=True)
+            report = next(json.loads(line) for line in result.stderr.splitlines()
+                          if line.startswith('{"prosody":'))
+            moments = report["prosody"]
+            self.assertEqual([row["time"] for row in moments], [0, 2, 4, 6, 8])
+            self.assertAlmostEqual(moments[2]["pitch_hz"], 240, delta=8)
+            self.assertGreater(moments[2]["confidence"], .9)
+            self.assertTrue(cli_plan.is_file())
             project = load_project(manifest)
             offsets = synchronize(project)
             self.assertEqual(offsets, {"front": 0., "alternate": 0.})
