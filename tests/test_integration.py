@@ -43,7 +43,7 @@ class IntegrationTests(unittest.TestCase):
             cli_plan = directory / "cli-plan.json"
             result = subprocess.run([
                 sys.executable, "-m", "photo_finish.cli", "plan", str(manifest),
-                "--explain-prosody", "--explain-motion", "-o", str(cli_plan),
+                "--explain-prosody", "--explain-motion", "--explain-cuts", "-o", str(cli_plan),
             ], check=True, capture_output=True, text=True)
             report = next(json.loads(line) for line in result.stderr.splitlines()
                           if line.startswith('{"prosody":'))
@@ -55,6 +55,24 @@ class IntegrationTests(unittest.TestCase):
                           if line.startswith('{"motion":'))
             self.assertEqual([row["time"] for row in motion], [0, 2, 4, 6, 8])
             self.assertTrue(all(not row["visual_emphasis"] for row in motion))
+            decision = next(json.loads(line) for line in result.stderr.splitlines()
+                            if line.startswith('{"vision":'))
+            shot_data = json.loads(cli_plan.read_text())["shots"]
+            self.assertEqual(decision["vision"], "opencv")
+            self.assertEqual([(r["time"], r["source"], r["reason"]) for r in decision["cuts"]],
+                             [(s["start"], s["source"], s["reason"]) for s in shot_data])
+            off_plan = directory / "off-plan.json"
+            off_args = [sys.executable, "-m", "photo_finish.cli", "plan", str(manifest),
+                        "--vision", "off", "--explain-cuts", "-o", str(off_plan)]
+            off = subprocess.run(off_args, check=True, capture_output=True, text=True)
+            no_vision = next(json.loads(line) for line in off.stderr.splitlines()
+                             if line.startswith('{"vision":'))
+            self.assertEqual(no_vision["vision"], "off")
+            self.assertTrue(all(r["main_motion"] is None and r["chosen_visual_quality"] is None
+                                for r in no_vision["cuts"]))
+            first_off = off_plan.read_text()
+            subprocess.run(off_args, check=True, capture_output=True, text=True)
+            self.assertEqual(off_plan.read_text(), first_off)
             self.assertTrue(cli_plan.is_file())
             project = load_project(manifest)
             offsets = synchronize(project)

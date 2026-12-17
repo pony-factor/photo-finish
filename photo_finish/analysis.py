@@ -301,6 +301,15 @@ class VisualSampler:
         return float(np.mean(cv2.absdiff(a, b))) / 255 > .085
 
 
+class NoCameraVision(VisualSampler):
+    """Skip camera models and frame sampling; retain local slide-change checks."""
+    def __init__(self):
+        self._captures = {}
+
+    def snapshot(self, path: Path, second: float) -> VisualMoment | None:
+        return None
+
+
 def choose_main(cameras: tuple[Source, ...],
                 snapshots: dict[str, list[VisualMoment]]) -> str:
     """Prefer explicit main role, then consistent frontal framing and clarity."""

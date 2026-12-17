@@ -189,3 +189,26 @@ The automatic path is a conservative face-based estimate, not hand or body
 tracking. If the face is off-center, missing, or moves too far between samples,
 the director holds the shot. A different output aspect ratio can still affect
 framing, so preview the result before export.
+
+### Disable camera vision or inspect cuts
+
+Use `photo-finish plan project.json --vision off --explain-cuts -o edit.json`
+for a deterministic fallback that skips camera analysis and loads no camera
+classifiers. It still uses local lavalier prosody, declared camera roles,
+coverage, and simple slide-change checks. The default `opencv` mode uses
+bundled classifiers. Neither mode downloads additional weights or calls a
+hosted model. FFmpeg and the declared Python dependencies must already be
+installed.
+
+`--explain-cuts` prints a JSON line to stderr for the cuts actually selected:
+the available cameras, the selected source, local signals, and the reason.
+Missing visual evidence is `null`, not a confidence score of zero. Voice
+periodicity and motion confidence are heuristic measurements, not calibrated
+probabilities. Edit a plan's shots to override decisions, then render it with
+`--from-plan`; rendering a saved plan does not rerun the director.
+
+Python callers can pass a local context-managed `CameraVision` implementation
+to `make_plan` using `vision_factory`. The editor does not import external
+providers from project files or download model weights. A future provider
+should document its version, data and license, resource needs, and fallback
+behavior before distribution.
