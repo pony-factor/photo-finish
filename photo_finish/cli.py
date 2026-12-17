@@ -12,6 +12,7 @@ from .director import EditPlan, make_plan
 from .preflight import inspect_project
 from .project import load_project
 from .render import render
+from .slides import import_pdf
 from .sync import synchronize_maps
 
 
@@ -53,8 +54,20 @@ def main(argv: list[str] | None = None) -> int:
     render_cmd.add_argument("--vision", choices=("opencv", "off"), default="opencv",
                             help="Camera analysis for automatic plans; not used with --from-plan")
 
+    slides_cmd = actions.add_parser("import-slides", help="Render a PDF using explicit page timings")
+    slides_cmd.add_argument("pdf", type=Path)
+    slides_cmd.add_argument("timing", type=Path, help="JSON page assignments in seconds")
+    slides_cmd.add_argument("-o", "--output", type=Path, required=True)
+    slides_cmd.add_argument("--width", type=int, default=1920)
+    slides_cmd.add_argument("--height", type=int, default=1080)
+    slides_cmd.add_argument("--fps", type=int, default=30)
+
     args = parser.parse_args(argv)
     try:
+        if args.action == "import-slides":
+            print(json.dumps(import_pdf(args.pdf, args.timing, args.output,
+                                        width=args.width, height=args.height, fps=args.fps), indent=2))
+            return 0
         project = load_project(args.project)
         if args.action == "inspect":
             report = inspect_project(project, verify_decode=args.verify_decode)
@@ -117,7 +130,7 @@ def main(argv: list[str] | None = None) -> int:
                        fps=args.fps, clean_audio=not args.no_clean_audio)
         print(f"Video: {video}")
         return 0
-    except (ValueError, FileNotFoundError, FileExistsError, RuntimeError, KeyError) as exc:
+    except (ValueError, OSError, RuntimeError, KeyError) as exc:
         print(f"Photo Finish: {exc}", file=sys.stderr)
         return 1
 
