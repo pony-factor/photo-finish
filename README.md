@@ -212,3 +212,19 @@ to `make_plan` using `vision_factory`. The editor does not import external
 providers from project files or download model weights. A future provider
 should document its version, data and license, resource needs, and fallback
 behavior before distribution.
+
+### Import a static PDF deck
+
+With FFmpeg and Poppler (`pdfinfo` and `pdftoppm`) installed locally, create a timing file with one-based page numbers and start times in seconds:
+
+```json
+{"duration_seconds": 60, "slides": [{"page": 1, "at_seconds": 0}, {"page": 3, "at_seconds": 22.5}]}
+```
+
+```sh
+photo-finish import-slides deck.pdf timing.json -o slides.mp4 > slide-provenance.json
+```
+
+Set `"slides": {"path": "slides.mp4", "offset_seconds": 0}` in the project manifest to align the recording with the beginning of the microphone timeline. Times snap to the nearest frame at the chosen frame rate (default 30); the last page stays visible until the specified duration. The JSON report records the PDF's SHA-256 and the exact, end-exclusive frame range for each page. The PDF stays unchanged, and the command refuses to replace an existing MP4. Set `--width` and `--height` to adjust the output canvas; pages are letterboxed rather than stretched.
+
+For PowerPoint, export a PDF first. Static imports cannot reproduce builds, animations or media; use a recorded slide feed for those. Both formats are optional, and neither requires transcription.
