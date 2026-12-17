@@ -7,6 +7,7 @@ import subprocess
 import tempfile
 
 from .director import EditPlan, Shot
+from .preflight import video_seek_origin
 from .project import Project, Source, stream_duration
 
 
@@ -67,6 +68,7 @@ def render(project: Project, plan: EditPlan, output: str | Path, *,
     sources: dict[str, Source] = {c.name: c for c in project.cameras}
     if project.slides:
         sources[project.slides.name] = project.slides
+    seek_origins = {name: video_seek_origin(src.path) for name, src in sources.items()}
     with tempfile.TemporaryDirectory(prefix=".photo-finish-", dir=dest.parent) as work:
         scratch = Path(work)
         segment_names: list[Path] = []
@@ -78,7 +80,7 @@ def render(project: Project, plan: EditPlan, output: str | Path, *,
             segment = scratch / f"segment-{index:05d}.mp4"
             command = [
                 "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
-                "-ss", str(max(0.0, local_time)), "-i", str(source.path),
+                "-ss", str(max(0.0, local_time) + seek_origins[shot.source]), "-i", str(source.path),
                 "-an", "-map", "0:v:0", "-frames:v", str(frames[index]),
                 "-vf", video_filter(shot, width=width, height=height, fps=fps)
                 + f",tpad=stop_mode=clone:stop_duration={2 / fps}",

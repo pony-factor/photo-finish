@@ -1,6 +1,7 @@
 """Plan cuts with local audio prosody and visual framing, without rewriting speech."""
 from __future__ import annotations
 
+from bisect import bisect_right
 from dataclasses import asdict, dataclass
 import json
 import math
@@ -127,7 +128,10 @@ def _source_available(source: Source, offsets: dict[str, float],
                       lengths: dict[str, float], start: float, end: float) -> bool:
     offset = offsets[source.name]
     tail = offset + lengths[source.name]
-    return (start >= offset or _same_time(start, offset)) and (end <= tail or _same_time(end, tail))
+    return ((start >= offset or _same_time(start, offset))
+            and (end <= tail or _same_time(end, tail))
+            and not any(start < offset + right - 1e-6 and end > offset + left + 1e-6
+                        for left, right in source.unavailable))
 
 
 def _finite(value: object) -> bool:
@@ -205,11 +209,16 @@ def make_plan(project: Project, offsets: dict[str, float], *,
 
         if on_progress:
             on_progress("Planning cuts from prosody, gestures and visual composition")
-        for moment in moments:
-            t = moment.time
-            limit = min(end, t + step)
-            if t >= end:
-                break
+        sample_times = [moment.time for moment in moments]
+        cuts = {0.0, end, *(t for t in sample_times if 0 < t < end)}
+        for source in sources.values():
+            offset = time_offsets[source.name]
+            edits = (0, lengths[source.name], *(point for span in source.unavailable for point in span))
+            cuts.update(offset + point for point in edits if 0 < offset + point < end)
+        points = sorted(cuts)
+        for t, limit in zip(points, points[1:]):
+            index = max(0, bisect_right(sample_times, t) - 1)
+            moment = moments[index] if moments else AudioMoment(t, 0, 0, 0, True, True)
             available = [cam for cam in project.cameras
                          if _source_available(cam, time_offsets, lengths, t, limit)]
             if not available:
@@ -225,7 +234,7 @@ def make_plan(project: Project, offsets: dict[str, float], *,
             ).name
             motion = views[main_choice].movement if views[main_choice] else 0.0
             expressive = moment.emphasis >= .48 or motion >= .64
-            steady_for = 0 if expressive or moment.pause else steady_for + step
+            steady_for = 0 if expressive or moment.pause else steady_for + (limit - t)
 
             candidates = [c for c in available if c.name != main_choice]
             def desirability(c: Source) -> float:

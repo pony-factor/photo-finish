@@ -134,3 +134,9 @@ executables. No hosted API or transcription service.
 Keep the plan's microphone path and duration unchanged. Shots must cover the microphone timeline in order from zero through its last sample, with no gaps or overlaps. Use seconds for visual cuts and source offsets. A positive offset means that source starts after the microphone; a negative offset means it started earlier. Each shot must fit inside the selected camera or slide video stream.
 
 `photo-finish render PROJECT --from-plan EDIT.json -o OUTPUT.mp4 --no-clean-audio` disables microphone effects while still encoding the entire microphone stream to AAC. Changing a visual cut does not change which microphone samples are included. Output is published only after both streams pass their duration checks.
+
+### Inspecting media and coverage
+
+Run `photo-finish inspect PROJECT --json` to see the selected microphone and video streams, stream time bases, start timestamps, frame rates, rotation, pixel aspect ratio, color metadata and known camera coverage. Cameras without an explicit offset are reported as awaiting scratch-audio alignment: “uncovered by aligned cameras” is not proof of missing footage while alignment is pending. Slides are listed separately and never count as a replacement for camera coverage.
+
+A camera or slide source can declare `"unavailable": [[12.4, 14.6]]` for a damaged or absent interval on its own source clock. Intervals must be sorted and nonoverlapping. The director switches to a covering camera at the boundary; an edited plan cannot use the unavailable footage.
