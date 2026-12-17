@@ -74,7 +74,12 @@ def run_corpus(root: Path) -> dict:
         plan_path = root / f"{name}-edit.json"
         photo_finish("plan", str(manifest), "-o", str(plan_path))
         plan = json.loads(plan_path.read_text(encoding="utf-8"))
-        # This gate exercises an edited plan; it does not grade automatic direction.
+        auto = plan["shots"]
+        if (not auto or auto[0]["start"] != 0 or auto[-1]["end"] != plan["duration"]
+                or any(not shot.get("reason") for shot in auto)
+                or any(left["end"] != right["start"] for left, right in zip(auto, auto[1:]))):
+            raise RuntimeError(f"{name}: automatic timeline is missing coverage or shot reasons")
+        # The render gate exercises an edited plan; it does not grade automatic direction.
         slots = [(c["name"], c["role"], RGB[i]) for i, c in enumerate(cameras)]
         if with_slides:
             slots.append(("slides", "slides", (255, 255, 255)))

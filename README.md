@@ -172,3 +172,5 @@ Motion is estimated around a detected face after compensating for consistent
 background motion. If tracking is unreliable or the frame is too tightly
 cropped, the director falls back to its audio and shot-timing rules. This is
 not pose estimation or hand-gesture recognition.
+
+New plans include an optional machine-readable `reason` on each timecoded shot. The director looks ahead at up to two cut points within four seconds for local acoustic emphasis or confident motion on the main camera. It can return to the main angle before an upcoming peak without trimming the lavalier track. Older plans without reasons still load; these are heuristic decisions, not a measure of editorial quality.
