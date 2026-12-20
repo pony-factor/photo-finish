@@ -131,6 +131,16 @@ def test_native_import_analyze_review_export(tmp_path, camera_count, with_slides
         assert len(app.grid.get_children()) == camera_count
         assert "Saved plan opened" in app.status.get()
         assert "Continuous microphone: 4.00 seconds" in app.log.get("1.0", "end")
+        with patch("tkinter.simpledialog.askinteger", return_value=1):
+            app.preview_button.invoke()
+        wait()
+        assert app.status.get().startswith("Decoded shot 1.")
+        preview = next(child for child in root.winfo_children() if isinstance(child, tk.Toplevel))
+        labels = preview.winfo_children()[0].winfo_children()
+        assert labels[0].picture.width() == 480
+        assert "Timeline 0.000s" in labels[1].cget("text")
+        assert "Source 0.000s" in labels[1].cget("text")
+        preview.destroy()
         with patch("tkinter.filedialog.asksaveasfilename", return_value=str(names[0])):
             app.export_button.invoke()
         assert "Refusing to overwrite a source recording" in wait()

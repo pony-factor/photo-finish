@@ -1,6 +1,7 @@
 """Local desktop front end for the same plan/render pipeline as the CLI."""
 from __future__ import annotations
 
+from base64 import b64encode
 import json
 import math
 from pathlib import Path
@@ -12,6 +13,9 @@ from threading import Thread
 import tkinter as tk
 from tkinter import filedialog, messagebox, simpledialog, ttk
 
+from .director import EditPlan
+from .preview import preview_cut
+from .project import load_project
 from .studio_project import load_document, save_document
 
 
@@ -75,6 +79,8 @@ class Studio:
         self.analyze_button.pack(side="left")
         self.export_button = self.button(row, "Export MP4…", self.export)
         self.export_button.pack(side="left", padx=5)
+        self.preview_button = self.button(row, "Preview shot…", self.preview)
+        self.preview_button.pack(side="left")
         self.status = tk.StringVar(value="Choose a lavalier and at least one camera.")
         ttk.Label(review, textvariable=self.status).pack(anchor="w", pady=4)
         body = ttk.Frame(review)
@@ -129,6 +135,7 @@ class Studio:
             self.save_button.configure(state="disabled")
         if not self.ready:
             self.export_button.configure(state="disabled")
+            self.preview_button.configure(state="disabled")
 
     def invalidate(self):
         self.ready = False
@@ -280,6 +287,69 @@ class Studio:
             self.ready = False
             self.status.set("Cut plan could not be read. Analyze again.")
             self.append(f"{exc}\n")
+
+    def preview(self):
+        if self.busy or not self.ready:
+            return
+        try:
+            plan = EditPlan.load(self.plan)
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            messagebox.showerror("Cannot preview the cut", str(exc), parent=self.root)
+            return
+        number = simpledialog.askinteger(
+            "Preview a planned shot", f"Shot number (1–{len(plan.shots)})",
+            initialvalue=1, minvalue=1, maxvalue=len(plan.shots), parent=self.root)
+        if number is None:
+            return
+        self.busy = True
+        self.refresh_buttons()
+        self.status.set(f"Decoding shot {number} locally…")
+
+        def worker():
+            try:
+                still = preview_cut(load_project(self.project), plan, number - 1)
+            except (OSError, ValueError, RuntimeError, KeyError) as exc:
+                self.events.put(("preview-error", str(exc)))
+            else:
+                self.events.put(("preview", still))
+
+        Thread(target=worker, daemon=True).start()
+        self.root.after(50, self.poll_preview, number)
+
+    def poll_preview(self, number):
+        try:
+            kind, value = self.events.get_nowait()
+        except Empty:
+            self.root.after(50, self.poll_preview, number)
+            return
+        self.busy = False
+        self.refresh_buttons()
+        if kind == "preview-error":
+            self.status.set("Picture unavailable. The plan remains unchanged.")
+            messagebox.showerror("Cannot preview the cut", value, parent=self.root)
+            return
+        self.show_preview(number, value)
+        self.status.set(f"Decoded shot {number}. Review more shots or export.")
+
+    def show_preview(self, number, still):
+        window = tk.Toplevel(self.root)
+        window.title(f"Shot {number} source preview")
+        body = ttk.Frame(window, padding=10)
+        body.pack(fill="both", expand=True)
+        picture = tk.PhotoImage(master=window, data=b64encode(still.image), format="png")
+        image = ttk.Label(body, image=picture)
+        image.picture = picture  # Keep the Tk image alive for the lifetime of this label.
+        image.pack()
+        detail = (f"Primary source: {still.source}\n"
+                  f"Timeline {still.timeline_seconds:.3f}s  ·  Source {still.source_seconds:.3f}s\n"
+                  "Silent source still. Crops, grades and final overlays are not shown.")
+        if still.presenter:
+            detail += f"\nThe planned presenter overlay uses {still.presenter}."
+        ttk.Label(body, text=detail, wraplength=480).pack(anchor="w", pady=(8, 6))
+        close = ttk.Button(body, text="Close preview", command=window.destroy)
+        close.pack(anchor="e")
+        close.focus_set()
+        window.bind("<Escape>", lambda _: window.destroy())
 
     def save(self):
         if self.busy:
