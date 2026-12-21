@@ -14,7 +14,7 @@ def verify_wheel(path: Path) -> None:
         info = BytesParser().parsebytes(wheel.read(metadata[0]), headersonly=True)
         prefix = PurePosixPath(metadata[0]).parent
         license_path = str(prefix / "licenses" / "LICENSE")
-        if (info.get("License-Expression") != "AGPL-3.0-only"
+        if (info.get("License-Expression") != "AGPL-3.0-or-later"
                 or license_path not in members or "AGPL" not in wheel.read(license_path).decode("utf-8")):
             raise ValueError("Wheel must include the declared AGPL license and text")
         allowed = {str(prefix / name) for name in

@@ -176,7 +176,7 @@ Automatic synchronization compares short scratch-audio windows across each recor
 
 For a camera without usable scratch audio, set `offset_seconds` from a known visual cue. With two known points, also set `time_scale` to the elapsed microphone time divided by the elapsed camera time, between 0.995 and 1.005. The edit plan stores each camera's separate time map. Only camera video is retimed; the microphone track remains continuous and unchanged by synchronization.
 
-License: [GNU AGPL v3](LICENSE). See [third-party provenance](docs/THIRD-PARTY.md) and [contribution and build instructions](CONTRIBUTING.md).
+License: [GNU AGPL v3 or later](LICENSE). See [third-party provenance](docs/THIRD-PARTY.md) and [contribution and build instructions](CONTRIBUTING.md).
 
 Use `photo-finish plan PROJECT --explain-roles` to see opening camera evidence and the reason for each role on stderr. Photo Finish samples five points in each camera’s first available opening segment and uses OpenCV’s bundled frontal and profile classifiers. Opening labels stay fixed during the edit. Confidence describes agreement in those samples, not calibrated identity or accuracy; a feed with insufficient evidence is labeled as an uncertain alternate. Set the camera’s `role` in the manifest to override the result. The detector does not infer the physical left/right position of a camera or identify people.
 

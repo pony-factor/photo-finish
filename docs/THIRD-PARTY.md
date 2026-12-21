@@ -1,6 +1,6 @@
 # License and third-party distribution notices
 
-The Photo Finish project source is licensed under [GNU AGPL version 3](../LICENSE) (`AGPL-3.0-only`). This does not relicense input media, external tools, or third-party components. The source checkout and Python wheel do not bundle runtime libraries, model weights, codecs, or footage.
+The Photo Finish project source is licensed under [GNU AGPL version 3 or later](../LICENSE) (`AGPL-3.0-or-later`). This does not relicense input media, external tools, or third-party components. The source checkout and Python wheel do not bundle runtime libraries, model weights, codecs, or footage.
 
 | Component | Usage and provenance |
 | --- | --- |
