@@ -11,8 +11,8 @@ class PackagingTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "sample.whl"
             for license_id, extra, message in (
-                ("AGPL-3.0-only", "", None),
-                ("AGPL-3.0-only", "photo_finish/model.onnx", "Unexpected packaged asset"),
+                ("AGPL-3.0-or-later", "", None),
+                ("AGPL-3.0-or-later", "photo_finish/model.onnx", "Unexpected packaged asset"),
                 ("MIT", "", "declared AGPL license"),
             ):
                 with self.subTest(license=license_id, extra=extra):
